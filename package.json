@@ -11,11 +11,11 @@
   "keywords": [],
   "author": "",
   "dependencies": {
-    "@evex/rakutenai": "jsr:^0.1.19",
-    "@makeitaquote/openmiq": "^1.2.0",
-    "@modelcontextprotocol/client": "^2.3.1",
-    "discord.js": "^14.27.0",
-    "openai": "^7.32.0"
+    "@evex/rakutenai": "jsr:^0.1.21",
+    "@makeitaquote/openmiq": "^1.2.3",
+    "@modelcontextprotocol/client": "^2.5.0",
+    "discord.js": "^14.28.1",
+    "openai": "^7.72.0"
   },
   "devDependencies": {
     "typescript": "^7.0.2"
