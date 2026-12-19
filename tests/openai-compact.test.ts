@@ -5,8 +5,8 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenAICompatChat } from '../src/ai/openai.ts';
-import { resetModelMetaCache } from '../src/ai/model-meta.ts';
+import { OpenAICompatChat } from '../src/ai/openai/session.ts';
+import { resetModelMetaCache } from '../src/ai/openai/model-meta.ts';
 import type { AIEvent, ToolSpec } from '../src/ai/types.ts';
 
 type Message = { role: string, content?: unknown, tool_calls?: Array<{ id: string }>, tool_call_id?: string };

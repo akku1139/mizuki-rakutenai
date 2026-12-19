@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenAICompatChat } from '../src/ai/openai.ts';
+import { OpenAICompatChat } from '../src/ai/openai/session.ts';
 import type { ToolSpec } from '../src/ai/types.ts';
 
 type Message = { role: string, content?: unknown, tool_calls?: Array<{ id: string }>, tool_call_id?: string, [k: string]: unknown };

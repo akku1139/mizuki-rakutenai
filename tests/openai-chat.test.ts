@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenAICompatChat } from '../src/ai/openai.ts';
+import { OpenAICompatChat } from '../src/ai/openai/session.ts';
 import type { AIEvent, ChatContents, ToolSpec } from '../src/ai/types.ts';
 
 type Body = { model: string, stream: boolean, tools?: unknown, messages: Array<{ role: string, content: unknown, tool_calls?: any[], tool_call_id?: string }> };

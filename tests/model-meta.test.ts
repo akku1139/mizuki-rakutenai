@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { contextLengthFor, fetchModelList, providerFor, resetModelMetaCache } from '../src/ai/model-meta.ts';
+import { contextLengthFor, fetchModelList, providerFor, resetModelMetaCache } from '../src/ai/openai/model-meta.ts';
 
 const DB = {
   openrouter: {

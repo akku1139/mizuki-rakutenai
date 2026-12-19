@@ -97,6 +97,3 @@ export const fetchWithRetry = async (
     await sleep(delay);
   }
 };
-
-/** 旧名 (互換のため残す)。429 だけだった頃の呼び出し元とテストが使う */
-export const fetchWithRateLimitRetry = fetchWithRetry;

@@ -22,7 +22,7 @@ import { buildContextBlock } from './context.ts';
 import { recall } from '../memory/recall.ts';
 import { loadMemory } from '../memory/store.ts';
 import { embedImageUrls } from './embeds.ts';
-import { OpenAICompatChat } from './openai.ts';
+import { OpenAICompatChat } from './openai/session.ts';
 import { getUserProvider, loadPrefs, setUserProvider } from './prefs.ts';
 import { buildSystemPrompt } from './prompt.ts';
 import { toolSpec } from './tools/mod.ts';

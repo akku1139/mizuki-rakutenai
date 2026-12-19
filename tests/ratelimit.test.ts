@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fetchWithRateLimitRetry, retryAfterMs } from '../src/ai/ratelimit.ts';
-import { OpenAICompatChat } from '../src/ai/openai.ts';
+import { fetchWithRetry, retryAfterMs } from '../src/ai/openai/retry.ts';
+import { OpenAICompatChat } from '../src/ai/openai/session.ts';
 
 test('Retry-After: seconds, dates and invalid values', () => {
   assert.equal(retryAfterMs('1.5', 0), 1500);
@@ -14,7 +14,7 @@ test('Retry-After: seconds, dates and invalid values', () => {
 test('429 backs off with jitter, then returns success', async () => {
   const waits: number[] = [];
   let calls = 0;
-  const response = await fetchWithRateLimitRetry(async () => {
+  const response = await fetchWithRetry(async () => {
     return ++calls < 4 ? new Response('busy', { status: 429 }) : new Response('ok');
   }, { sleep: async ms => { waits.push(ms); }, random: () => 0.5 });
   assert.equal(await response.text(), 'ok');
@@ -23,7 +23,7 @@ test('429 backs off with jitter, then returns success', async () => {
 
 test('retry count is bounded and final response remains readable', async () => {
   let calls = 0;
-  const response = await fetchWithRateLimitRetry(async () => {
+  const response = await fetchWithRetry(async () => {
     calls++;
     return new Response('busy', { status: 429, headers: { 'Retry-After': '0' } });
   }, { sleep: async () => {} });
@@ -35,7 +35,7 @@ test('retry count is bounded and final response remains readable', async () => {
 test('server cooldown takes priority; long delays and quota errors are not retried', async () => {
   const waits: number[] = [];
   let calls = 0;
-  await fetchWithRateLimitRetry(async () => ++calls === 1
+  await fetchWithRetry(async () => ++calls === 1
     ? new Response('busy', { status: 429, headers: { 'Retry-After': '2' } })
     : new Response('ok'), { sleep: async ms => { waits.push(ms); } });
   assert.deepEqual(waits, [2000]);
@@ -48,7 +48,7 @@ test('server cooldown takes priority; long delays and quota errors are not retri
     new Response('bad request', { status: 400 }),
   ]) {
     let requests = 0;
-    const result = await fetchWithRateLimitRetry(async () => { requests++; return response; });
+    const result = await fetchWithRetry(async () => { requests++; return response; });
     assert.equal(requests, 1);
     assert.equal(result, response);
     assert.ok(await result.text());
@@ -58,7 +58,7 @@ test('server cooldown takes priority; long delays and quota errors are not retri
 test('上流が落ちている (5xx・接続断) ときは短い間隔で再試行する', async () => {
   const waits: number[] = [];
   let calls = 0;
-  const response = await fetchWithRateLimitRetry(async () => {
+  const response = await fetchWithRetry(async () => {
     calls++;
     return calls < 3 ? new Response('down', { status: 503 }) : new Response('ok');
   }, { sleep: async ms => { waits.push(ms); }, random: () => 0 });
@@ -68,7 +68,7 @@ test('上流が落ちている (5xx・接続断) ときは短い間隔で再試�
 
   // 接続断も同じ扱い
   let attempts = 0;
-  const recovered = await fetchWithRateLimitRetry(async () => {
+  const recovered = await fetchWithRetry(async () => {
     attempts++;
     if (attempts < 2) throw new Error('network');
     return new Response('ok');
@@ -79,7 +79,7 @@ test('上流が落ちている (5xx・接続断) ときは短い間隔で再試�
 
 test('上流が落ちたままなら諦める (回数は 429 と同じ)', async () => {
   let calls = 0;
-  const response = await fetchWithRateLimitRetry(async () => {
+  const response = await fetchWithRetry(async () => {
     calls++;
     return new Response('down', { status: 500 });
   }, { sleep: async () => {}, random: () => 0 });
@@ -89,7 +89,7 @@ test('上流が落ちたままなら諦める (回数は 429 と同じ)', async 
 
   // 接続断が続くときは最後の例外を投げる
   let attempts = 0;
-  await assert.rejects(fetchWithRateLimitRetry(async () => {
+  await assert.rejects(fetchWithRetry(async () => {
     attempts++;
     throw new Error('network');
   }, { sleep: async () => {}, random: () => 0 }), /network/);
@@ -100,7 +100,7 @@ test('ゲートウェイの描画失敗 (400) は 1 回だけ再試行する', a
   const renderError = () => new Response(JSON.stringify({ error: { message: 'The request could not be rendered into a prompt for this model.' } }), { status: 400 });
   let calls = 0;
   const waits: number[] = [];
-  const recovered = await fetchWithRateLimitRetry(async () => {
+  const recovered = await fetchWithRetry(async () => {
     calls++;
     return calls === 1 ? renderError() : new Response('ok');
   }, { sleep: async ms => { waits.push(ms); }, random: () => 0 });
@@ -110,7 +110,7 @@ test('ゲートウェイの描画失敗 (400) は 1 回だけ再試行する', a
 
   // 2 回続いたら諦める (同じ本文を何度も送らない)
   let attempts = 0;
-  const stillBroken = await fetchWithRateLimitRetry(async () => {
+  const stillBroken = await fetchWithRetry(async () => {
     attempts++;
     return renderError();
   }, { sleep: async () => {}, random: () => 0 });
@@ -119,7 +119,7 @@ test('ゲートウェイの描画失敗 (400) は 1 回だけ再試行する', a
 
   // 描画失敗以外の 400 は再試行しない
   let plain = 0;
-  const bad = await fetchWithRateLimitRetry(async () => {
+  const bad = await fetchWithRetry(async () => {
     plain++;
     return new Response(JSON.stringify({ error: { message: 'invalid parameter' } }), { status: 400 });
   }, { sleep: async () => {}, random: () => 0 });
@@ -129,7 +129,7 @@ test('ゲートウェイの描画失敗 (400) は 1 回だけ再試行する', a
 
 test('a successful response with a broken stream is not replayed', async () => {
   let calls = 0;
-  const response = await fetchWithRateLimitRetry(async () => {
+  const response = await fetchWithRetry(async () => {
     calls++;
     return new Response(new ReadableStream({
       start(controller) { controller.error(new Error('stream disconnected')); },
