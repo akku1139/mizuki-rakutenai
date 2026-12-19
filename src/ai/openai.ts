@@ -5,6 +5,7 @@ import { log, info, warn, error } from '../log.ts';
 /// ツール (function calling) 対応。モデルがツール呼び出しを返した場合は実行して
 /// 結果を送り返すエージェントループを内部で回す。
 
+import type { ToolContext } from './tools/types.ts';
 import type { AIEvent, ChatContents, ChatFile, ChatSession, ToolSpec } from './types.ts';
 import OpenAI, { APIError } from 'openai';
 import {
@@ -211,7 +212,7 @@ export class OpenAICompatChat implements ChatSession {
   async *sendMessage(message: {
     mode?: 'USER_INPUT' | 'DEEP_THINK' | 'AI_READ',
     contents: ChatContents,
-    meta?: unknown,
+    context?: ToolContext,
   }): AsyncGenerator<AIEvent> {
     const userText = message.contents
       .filter((c): c is { type: 'text', text: string } => c.type === 'text')
@@ -239,11 +240,11 @@ export class OpenAICompatChat implements ChatSession {
           }),
         ];
 
-    yield* this.#agentLoop(userContent, message.meta);
+    yield* this.#agentLoop(userContent, message.context);
   }
 
   /** ツール実行 → 再生成のループ */
-  async *#agentLoop(userContent: string | Array<OpenAI.Chat.ChatCompletionContentPart>, meta: unknown): AsyncGenerator<AIEvent> {
+  async *#agentLoop(userContent: string | Array<OpenAI.Chat.ChatCompletionContentPart>, meta: ToolContext | undefined): AsyncGenerator<AIEvent> {
     this.#historyBeforeTurn = [...this.#history];
     this.#history.push({ role: 'user', content: userContent });
 
@@ -527,7 +528,7 @@ export class OpenAICompatChat implements ChatSession {
   }
 
   /** 1回分の chat/completions をストリーミング実行し、必要ならツールを実行する */
-  async *#complete(meta: unknown): AsyncGenerator<AIEvent> {
+  async *#complete(meta: ToolContext | undefined): AsyncGenerator<AIEvent> {
     // ツールを大量に呼ぶターンは 1 回で窓を食い潰すので、毎リクエストの前に見る
     await this.#maybeCompact();
 

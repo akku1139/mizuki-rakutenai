@@ -25,7 +25,7 @@ import { embedImageUrls } from './embeds.ts';
 import { OpenAICompatChat } from './openai.ts';
 import { getUserProvider, loadPrefs, setUserProvider } from './prefs.ts';
 import { buildSystemPrompt } from './prompt.ts';
-import { getAitoolsSpec, refreshMcpTools } from './tools.ts';
+import { toolSpec } from './tools/mod.ts';
 import { connectAllMcp } from './mcp-registry.ts';
 import type { AIEvent, ChatContents, ChatSession, ProviderName } from './types.ts';
 import { isProviderName, PROVIDERS } from './types.ts';
@@ -132,7 +132,7 @@ export const createChatSession = async (
         model: profile.model ?? get(config, 'ai.openaiProfiles.openai.model', process.env['OPENAI_MODEL'] ?? 'gpt-4o-mini'),
         contextWindowTokens: profile.contextWindowTokens ?? get(config, 'ai.contextWindowTokens', undefined),
       },
-      getAitoolsSpec(),
+      toolSpec,
     );
     if (meta?.guildName !== undefined && meta.channelName !== undefined) {
       chat.setServerContext(meta.guildName, meta.channelName);
@@ -446,7 +446,6 @@ export const setupAI = async (): Promise<void> => {
   void loadPrefs();
   try {
     await connectAllMcp();
-    refreshMcpTools();
   } catch (e) {
     error('mcp setup failed:', e);
   }

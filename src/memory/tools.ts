@@ -4,25 +4,29 @@
 /// モデルが自分で事実を保存・削除・検索できるようにする。読み出しは毎ターンの自動注入が主で、
 /// ここは「忘れて」「これ覚えて」と言われたときと、古い事実を探すとき用。
 
-import type { AITool, AIToolMeta, AIToolResult } from '../ai/tools.ts';
+import type { AITool, AIToolResult, ToolContext } from '../ai/tools/types.ts';
 import { log } from '../log.ts';
 import { formatFacts, matches, termsOf } from './recall.ts';
 import { forgetFact, loadMemory, rememberFact, saveMemory, type MemoryScope } from './store.ts';
 
-const guildIdOf = (meta: AIToolMeta): string | undefined => meta.msg.guild?.id;
+/** 記憶はサーバー単位。メッセージが無い場面 (ジョブ) では、指定されたサーバーを使う */
+const guildIdOf = (context: ToolContext): string | undefined => context.msg?.guild?.id ?? context.guildId;
 
-const asScope = (value: unknown): MemoryScope => (value === 'guild' ? 'guild' : 'user');
+/** 話し相手。ジョブには居ない */
+const authorIdOf = (context: ToolContext): string | undefined => context.msg?.author?.id;
 
 const tagsOf = (value: unknown): string[] => (typeof value === 'string' ? value.split(/[,、\s]+/) : Array.isArray(value) ? value.map(String) : [])
   .map(t => t.trim())
   .filter(t => t !== '');
 
-const messageUrlOf = (meta: AIToolMeta): string | undefined => {
-  try {
-    return meta.msg.url;
-  } catch {
-    return undefined;
-  }
+/**
+ * 誰についての事実か。既定は話し相手 (scope: user)。
+ * 話し相手が居ない場面で対象も指定されていなければ、サーバー全体の事実として保存する。
+ */
+const subjectOf = (scope: unknown, subject: unknown, context: ToolContext): { scope: MemoryScope, subject?: string } => {
+  if (scope === 'guild') return { scope: 'guild' };
+  const target = subject ?? authorIdOf(context);
+  return target === undefined ? { scope: 'guild' } : { scope: 'user', subject: String(target) };
 };
 
 export const memoryTool: AITool = {
@@ -58,8 +62,8 @@ export const memoryTool: AITool = {
     },
     required: ['action'],
   },
-  async execute(args, meta): Promise<AIToolResult> {
-    const guildId = guildIdOf(meta);
+  async execute(args, context): Promise<AIToolResult> {
+    const guildId = guildIdOf(context);
     if (guildId === undefined) return [false, { error: 'サーバー外では記憶を使えません' }];
     const memory = await loadMemory(guildId);
     const action = String(args['action'] ?? '');
@@ -76,20 +80,17 @@ export const memoryTool: AITool = {
       if (list.length === 0) return [false, { error: 'text か facts (保存する事実) を指定してください' }];
       if (list.length > 20) return [false, { error: '1 回に保存できるのは 20 件までです' }];
 
+      // 根拠として、依頼のあったメッセージの URL を残す
+      const source = context.msg?.url;
       const saved: Array<{ id: string, created: boolean, text: string }> = [];
       for (const item of list) {
         const text = typeof item['text'] === 'string' ? item['text'] : '';
         if (text.trim() === '') continue;
-        const scope = asScope(item['scope'] ?? args['scope']);
-        const subject = scope === 'user'
-          ? String(item['subject'] ?? args['subject'] ?? meta.msg.author.id)
-          : undefined;
         const { fact, created } = rememberFact(memory, {
-          scope,
-          ...(subject !== undefined ? { subject } : {}),
+          ...subjectOf(item['scope'] ?? args['scope'], item['subject'] ?? args['subject'], context),
           text,
           tags: tagsOf(item['tags'] ?? args['tags']),
-          ...(messageUrlOf(meta) !== undefined ? { source: messageUrlOf(meta)! } : {}),
+          ...(source !== undefined ? { source } : {}),
         });
         saved.push({ id: fact.id, created, text: fact.text });
       }

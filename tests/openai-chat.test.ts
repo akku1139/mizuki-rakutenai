@@ -204,9 +204,9 @@ test('a tool call is assembled from pieces, run without $explain, and answered b
   );
   const chat = new OpenAICompatChat(config, tools);
   const events: AIEvent[] = [];
-  for await (const e of chat.sendMessage({ contents: [{ type: 'text', text: 'q' }], meta: 'ctx' })) events.push(e);
+  for await (const e of chat.sendMessage({ contents: [{ type: 'text', text: 'q' }], context: { guildId: 'ctx' } })) events.push(e);
 
-  assert.deepEqual(calls, [{ name: 'lookup', args: { q: 'x' }, meta: 'ctx' }]);
+  assert.deepEqual(calls, [{ name: 'lookup', args: { q: 'x' }, meta: { guildId: 'ctx' } }]);
   assert.deepEqual(events.filter(e => e.type.startsWith('tool')), [
     { type: 'tool-call-detail', data: { name: 'lookup', description: 'searching', groupId: chat.id } },
     { type: 'tool-result', data: { name: 'lookup', ok: true, value: undefined } },

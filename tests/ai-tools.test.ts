@@ -4,7 +4,8 @@ import { test } from 'node:test';
 // The endpoint tools are only enabled when these are set when the module loads
 process.env['READABILITY_ENDPOINT'] = 'https://readability.invalid/read';
 process.env['SEARCH_ENDPOINT'] = 'https://search.invalid/search';
-const { aitools, executeAITool, toOpenAITools } = await import('../src/ai/tools.ts');
+const { builtinTools, executeTool: executeAITool, toOpenAITools } = await import('../src/ai/tools/mod.ts');
+const aitools = builtinTools();
 const { discord, fluxer } = await import('../src/clients.ts');
 
 type Meta = Parameters<typeof executeAITool>[2];

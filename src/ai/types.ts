@@ -4,6 +4,8 @@
 /// イベント型は @evex/rakutenai の Thread.sendMessage の戻り値を元にしている。
 /// SDK 側に増えた種類は、アダプタ (RakutenAIChat) が `provider-event` にまとめて流す。
 
+import type { ToolContext } from './tools/types.ts';
+
 export type AIEvent =
   | { type: 'ack', messageId: string }
   | { type: 'text-delta', text: string }
@@ -61,7 +63,7 @@ export interface ToolSpec {
   execute(
     name: string,
     args: Record<string, unknown>,
-    meta: unknown,
+    context?: ToolContext,
   ): Promise<[true, unknown] | [false, { error: string }]>,
 }
 
@@ -74,8 +76,8 @@ export interface ChatSession {
   sendMessage(message: {
     mode?: 'USER_INPUT' | 'DEEP_THINK' | 'AI_READ',
     contents: ChatContents,
-    /** ツール実行時に渡されるコンテキスト (呼び出し元メッセージなど) */
-    meta?: unknown,
+    /** ツールが動く場面 (呼び出し元メッセージなど) */
+    context?: ToolContext,
   }): AsyncGenerator<AIEvent>,
   /** 履歴をクライアント側で持つバックエンド (OpenAI互換) のみ実装 */
   setSystemPrompt?(text: string): void,

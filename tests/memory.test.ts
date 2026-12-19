@@ -11,7 +11,7 @@ import {
   saveMemory, trimFacts, type GuildMemory, type MemoryFact,
 } from '../src/memory/store.ts';
 import { memoryTool } from '../src/memory/tools.ts';
-import type { AIToolMeta } from '../src/ai/tools.ts';
+import type { ToolContext as AIToolMeta } from '../src/ai/tools/types.ts';
 
 const GUILD = 'test-memory-guild';
 const OTHER_GUILD = 'test-memory-guild-2';

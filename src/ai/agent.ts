@@ -6,6 +6,7 @@
 /// ここは「送る・見せる」を持たない。イベントをそのまま流し、本文・使用量・ツール回数・
 /// エラーを集めるだけにする (Discord への投稿は呼び出し側、ジョブは捨てるか記録する)。
 
+import type { ToolContext } from './tools/types.ts';
 import type { AIEvent, ChatContents, ChatSession } from './types.ts';
 
 export type TokenUsage = Extract<AIEvent, { type: 'usage' }>['usage'];
@@ -41,7 +42,7 @@ export interface AgentResult {
 export const runAgent = async (
   chat: ChatSession,
   contents: ChatContents,
-  meta: unknown,
+  context: ToolContext | undefined,
   hooks: AgentHooks = {},
 ): Promise<AgentResult> => {
   let text = '';
@@ -51,7 +52,7 @@ export const runAgent = async (
   let aborted = false;
   let events = 0;
 
-  const stream = chat.sendMessage({ contents, meta });
+  const stream = chat.sendMessage({ contents, ...(context !== undefined ? { context } : {}) });
   try {
     for await (const event of stream) {
       events++;

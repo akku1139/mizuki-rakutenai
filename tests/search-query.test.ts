@@ -4,11 +4,11 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeQuery, parseSearchQuery, parseWhen } from '../src/ai/search-query.ts';
+import { describeQuery, parseSearchQuery, parseWhen } from '../src/ai/tools/search-query.ts';
 
 process.env['READABILITY_ENDPOINT'] = 'https://readability.invalid/read';
 process.env['SEARCH_ENDPOINT'] = 'https://search.invalid/search';
-const { executeAITool } = await import('../src/ai/tools.ts');
+const { executeTool: executeAITool } = await import('../src/ai/tools/mod.ts');
 
 const NOW = Date.parse('2026-10-28T00:00:00Z');
 
