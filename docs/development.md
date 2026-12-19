@@ -9,6 +9,7 @@ src/
   clients.ts        Discord と Fluxer のクライアント、ボットのユーザー ID
   log.ts            ログ (標準出力と、管理パネル用のリングバッファ)
   utils.ts          返信の整形 (分割、メッセージリンク、embed の抑止) などの共通処理
+  json-file.ts      ./data に置く JSON ファイルの読み書き
   ai/               AI アシスタント (docs/ai.md)
     openai/         OpenAI 互換 API のアダプタ
     tools/          モデルから呼べるツール
@@ -37,11 +38,17 @@ start.sh            本番用の起動ループ
 - イベントハンドラは、失敗をその場で受けてログに残します (投げっぱなしにしない)。
   転送やログの失敗で bot 全体を止めないためです。
 - AI のプロバイダを追加するには、`ChatSession` (`src/ai/types.ts`) を実装し、
-  `PROVIDERS` と `createChatSession` (`src/ai/providers.ts`) に追加します。
+  `PROVIDERS` に名前を、`factories` (`src/ai/providers.ts`) に作り方を追加します (片方だけだと型エラーになります)。
   イベントの型は `@evex/rakutenai` の `Thread.sendMessage` の戻り値を元にしています。
 - AI ツールを追加するには、`src/ai/tools/` に `AITool` を定義して `builtinTools` (`tools/mod.ts`) に登録します。
   ツールには動いている場面 (`ToolContext`) が渡ります。話しかけてきたメッセージが要るツールは、
   メッセージが無い場面 (バックグラウンドジョブ) では `NEEDS_MESSAGE` を返します。
+- メンションで呼ぶコマンド (`clear` など) は、`Command` (反応するパターンと処理) を `src/ai/commands.ts` の
+  `commands` に並べます。
+- チャンネル同期の転送は、方向によらない形 (`from` 側で起きたことを `to` 側に反映する) で
+  `src/fluxsync/mod.ts` に 1 回だけ書きます。Discord と Fluxer の違いは `Side` (`sides.ts`) が持ちます。
+- `./data` に置く JSON は `JsonFile` (`src/json-file.ts`) で読み書きします。無い・壊れているファイルは
+  空として始め、親ディレクトリは書くときに作ります。`src/config.ts` は import 時に同期で読むので使いません。
 - OpenAI 互換 API のプロバイダごとの癖 (送るメッセージの形、思考過程のフィールド) は
   `src/ai/openai/wire.ts` に集めます。会話のループ (`session.ts`) には書きません。
 

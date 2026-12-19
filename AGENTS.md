@@ -24,6 +24,7 @@ src/config.ts     設定の読み出し (data/config.json > 環境変数 > 既�
 src/clients.ts    discord.js の Client 2つ (Discord / Fluxer) とボットのユーザー ID
 src/log.ts        ログ (標準出力と、管理パネル用のリングバッファ)
 src/utils.ts      splitLongString、createFileFromUrl などの共通処理
+src/json-file.ts  ./data に置く JSON ファイルの読み書き (JsonFile)
 src/ai/           AI アシスタント
   mod.ts            入口 (反応する条件)。commands / sessions / input / reply をつなぐ
   agent.ts          モデルの回し方 (Discord の応答とジョブで共通)
@@ -34,7 +35,8 @@ src/mcp/          MCP サーバーへの接続 (client)、接続管理 (registry
 src/memory/       記憶
 src/admin/        管理パネル
 src/jobs/         バックグラウンドジョブ
-src/fluxsync/     Discord ⇔ Fluxer のチャンネル同期
+src/fluxsync/     Discord ⇔ Fluxer のチャンネル同期 (mod = 方向によらない転送の流れ、
+                  sides = プラットフォームごとの出し方、state = 同期設定)
 src/logging/      サーバーログ用 webhook
 src/anka.ts, src/miq.ts   個別機能
 tests/            node:test
@@ -48,9 +50,14 @@ docs/             機能ごとの仕様 (ai.md が AI の一次資料)
 - 設定を読むときは `settings` (`src/config.ts`) を使います。環境変数を各所で直接読まないでください
   (設定ファイルとの優先順位がファイルごとにずれます)。
 - Fluxer は Discord 互換 API なので、同じ discord.js の `Client` を接続先だけ差し替えて使います。
-- AI のプロバイダは `ChatSession` (`src/ai/types.ts`) を実装し、`PROVIDERS` と
-  `createChatSession` (`src/ai/providers.ts`) に足します。SDK だけが持つイベントは、アダプタで
+- AI のプロバイダは `ChatSession` (`src/ai/types.ts`) を実装し、`PROVIDERS` に名前を、
+  `factories` (`src/ai/providers.ts`) に作り方を足します。SDK だけが持つイベントは、アダプタで
   `provider-event` にまとめます (`src/ai/rakuten.ts`)。
+- メンションで呼ぶコマンドは `Command` を定義して `commands` (`src/ai/commands.ts`) に並べます。
+- fluxsync の転送は `from` 側 → `to` 側の形で 1 回だけ書きます (`src/fluxsync/mod.ts`)。Discord と Fluxer の
+  違い (webhook の叩き方、本文の作り方) は `Side` (`sides.ts`) に置き、`mod.ts` に分岐を足さないでください。
+- `./data` に JSON を保存するときは `JsonFile` (`src/json-file.ts`) を使います (無い・壊れているファイルは
+  空として始める。親ディレクトリは書くときに作る)。`src/config.ts` だけは import 時に同期で読むので別です。
 - AI ツールは `src/ai/tools/` に定義し、`builtinTools` (`tools/mod.ts`) に登録します。`$explain` 引数は
   `toOpenAITools` が自動で足し、`src/ai/openai/session.ts` が実行前に取り除いて進捗表示
   (`tool-call-detail`) に使います。ツールの `execute` には渡ってこないので、スキーマにも書かないでください。
