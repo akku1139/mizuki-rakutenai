@@ -4,7 +4,8 @@
 
 | ファイル | 役割 |
 |---|---|
-| `mod.ts` | メッセージとリアクションの転送、`=syncsetup` コマンド |
+| `mod.ts` | メッセージとリアクションの転送 (方向によらない流れ)、`=syncsetup` コマンド |
+| `sides.ts` | Discord / Fluxer それぞれへの出し方 (webhook の叩き方、本文の作り方) |
 | `state.ts` | 同期設定 (`data/fluxersync_*.json`) の読み書き |
 
 ## 仕組み
