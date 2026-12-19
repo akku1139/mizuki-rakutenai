@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /// プロバイダの選択と、会話セッションの作成。
-/// プロバイダを足すときは、`PROVIDERS` (types.ts) とここの `createChatSession` に足す。
+/// プロバイダを足すときは、`PROVIDERS` (types.ts) に名前を、ここの `factories` に作り方を足す
+/// (片方だけ足すと型エラーになる)。
 
 import { settings } from '../config.ts';
 import { OpenAICompatChat } from './openai/session.ts';
@@ -23,20 +24,24 @@ export interface ChatPlace {
 }
 
 /**
- * 新しいセッションを作る。
+ * プロバイダごとの、セッションの作り方。
  * - rakutenai: 履歴もツールもサーバー側
  * - openai: 履歴はこちらで持ち、ツール (function calling) もこちらから渡す
  */
-export const createChatSession = async (provider: ProviderName, place: ChatPlace = {}): Promise<ChatSession> => {
-  if (provider === 'openai') {
+const factories: Record<ProviderName, (place: ChatPlace) => ChatSession | Promise<ChatSession>> = {
+  rakutenai: () => RakutenAIChat.create(),
+  openai: place => {
     const chat = new OpenAICompatChat(settings.ai.openai(), toolSpec);
     if (place.guildName !== undefined && place.channelName !== undefined) {
       chat.setServerContext(place.guildName, place.channelName);
     }
     return chat;
-  }
-  return RakutenAIChat.create();
+  },
 };
+
+/** 新しいセッションを作る */
+export const createChatSession = async (provider: ProviderName, place: ChatPlace = {}): Promise<ChatSession> =>
+  factories[provider](place);
 
 /**
  * セッションを作り、システムプロンプトを渡す。
