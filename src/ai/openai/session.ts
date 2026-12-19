@@ -53,6 +53,8 @@ export class OpenAICompatChat implements ChatSession {
   readonly #compactor: Compactor;
   readonly #reasoningKey: ReasoningKey;
   #systemPrompt = '';
+  /** システムプロンプトの末尾に足す、サーバーとチャンネルの説明 */
+  #serverContext = '';
   /**
    * このセッションでモデルが思考過程を返したか。
    * 思考過程を返すモデルには、ツール呼び出しを含む assistant メッセージに
@@ -86,9 +88,12 @@ export class OpenAICompatChat implements ChatSession {
     this.#systemPrompt = text;
   }
 
-  /** サーバー/チャンネルの文脈をシステムプロンプトに追記する */
+  /**
+   * サーバー/チャンネルの文脈をシステムプロンプトに追記する。
+   * `setSystemPrompt` とどちらを先に呼んでも残るよう、本体とは別に持つ。
+   */
   setServerContext(guildName: string, channelName: string): void {
-    this.#systemPrompt += `\nあなたが参加してるサーバーは "${guildName}"、チャンネルは "${channelName}" です。`;
+    this.#serverContext = `\nあなたが参加してるサーバーは "${guildName}"、チャンネルは "${channelName}" です。`;
   }
 
   uploadFile(opts: { file: File, isImage?: boolean }): Promise<ChatFile> {
@@ -107,7 +112,7 @@ export class OpenAICompatChat implements ChatSession {
 
   #wire(history: History): OpenAI.Chat.ChatCompletionMessageParam[] {
     return toWire(history, {
-      systemPrompt: this.#systemPrompt,
+      systemPrompt: this.#systemPrompt + this.#serverContext,
       reasoningKey: this.#reasoningKey,
       modelReasons: this.#modelReasons,
     });

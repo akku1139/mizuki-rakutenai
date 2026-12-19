@@ -5,12 +5,11 @@
 /// セッションを作るときに 1 回だけ組み立てる。ターンごとに変わるもの (記憶の抜粋・直近の会話) は
 /// ここに入れない (prefix cache を壊さないため、それらはユーザーメッセージ側に置く)。
 
-import type { Guild } from 'discord.js';
 import { DISCORD_USER_ID, FLUXER_USER_ID } from '../clients.ts';
 import { MEMORY_TOOL_GUIDE } from '../memory/recall.ts';
 import { getMcpTools, getMcpStatus } from './mcp-registry.ts';
 
-export const buildSystemPrompt = async (guild?: Guild | null, provider?: string): Promise<string> => {
+export const buildSystemPrompt = async (provider?: string): Promise<string> => {
   const includeMcp = provider !== 'rakutenai';
   const mcpTools = includeMcp ? getMcpTools() : [];
   const connected = getMcpStatus().filter(s => s.status === 'connected');

@@ -12,8 +12,7 @@ import { config, get } from '../config.ts';
 import { error, log, warn } from '../log.ts';
 import { discord, fluxer } from '../clients.ts';
 import { runAgent } from '../ai/agent.ts';
-import { createChatSession } from '../ai/mod.ts';
-import { buildSystemPrompt } from '../ai/prompt.ts';
+import { defaultProvider, openChat } from '../ai/providers.ts';
 import { isProviderName, type ProviderName } from '../ai/types.ts';
 import { describeMessage } from '../ai/embeds.ts';
 
@@ -98,11 +97,6 @@ const asType = (value: unknown): JobType => (value === 'index' ? 'index' : 'agen
 const asProvider = (value: unknown): ProviderName | undefined =>
   typeof value === 'string' && isProviderName(value) ? value : undefined;
 
-const defaultProvider = (): ProviderName => {
-  const v = get(config, 'ai.defaultProvider', process.env['AI_PROVIDER'] ?? 'rakutenai');
-  return isProviderName(String(v)) ? v : 'rakutenai';
-};
-
 /** チャンネルを Discord / Fluxer のどちらから引くか */
 const findChannel = async (channelId: string) => {
   for (const client of [discord, fluxer]) {
@@ -162,14 +156,11 @@ const execute = async (job: Job, signal: AbortSignal): Promise<JobOutcome> => {
 
   if (input.trim() === '') throw new Error('prompt か channelId を指定してください');
 
-  const chat = await createChatSession(provider, {
+  // RakutenAI はシステムプロンプトを入力の先頭に連結する
+  const { chat, preamble: prefix } = await openChat(provider, {
     ...(channel?.guildName !== undefined ? { guildName: channel.guildName } : {}),
     ...(channel !== undefined ? { channelName: channel.name } : {}),
   });
-  const systemPrompt = await buildSystemPrompt(undefined, provider);
-  chat.setSystemPrompt?.(systemPrompt);
-  // RakutenAI はシステムプロンプトを入力の先頭に連結する
-  const prefix = chat.setSystemPrompt == null ? systemPrompt : '';
 
   event(job, 'log', `${provider} / ${chat.label} で開始`);
   const result = await runAgent(chat, [{ type: 'text', text: prefix + input }], undefined, {

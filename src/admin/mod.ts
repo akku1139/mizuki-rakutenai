@@ -6,7 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { config, get, saveConfig } from '../config.ts';
 import { getLogEntries, log } from '../log.ts';
-import { getAIStatus } from '../ai/mod.ts';
+import { getAIStatus } from '../ai/sessions.ts';
 import { getAllPrefs } from '../ai/prefs.ts';
 import { getAnkas } from '../anka.ts';
 import { getSyncPairs } from '../fluxsync/mod.ts';

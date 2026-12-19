@@ -4,7 +4,7 @@ import { DISCORD_USER_ID, FLUXER_USER_ID } from '../src/clients.ts';
 import { buildSystemPrompt } from '../src/ai/prompt.ts';
 
 test('the system prompt names both bot accounts', async () => {
-  const prompt = await buildSystemPrompt(null);
+  const prompt = await buildSystemPrompt();
   assert.ok(prompt.includes(`<@${DISCORD_USER_ID}>, <@${FLUXER_USER_ID}>`));
   assert.ok(prompt.includes('瑞稀(mizuki)'));
 });
