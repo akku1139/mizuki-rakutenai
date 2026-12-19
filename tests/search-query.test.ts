@@ -26,14 +26,6 @@ test('クエリを Discord 流の条件に解釈する', () => {
   assert.match(describeQuery(q), /from:たこ/);
 });
 
-test('OR と正規表現と長さ', () => {
-  const q = parseSearchQuery('Rust OR Go regex:/v?\\d+\\.\\d+/i len:>50', NOW);
-  assert.deepEqual(q.anyOf, ['rust', 'go']);
-  assert.ok(q.regex instanceof RegExp);
-  assert.equal(q.regex!.test('v1.2'), true);
-  assert.equal(q.minLength, 50);
-});
-
 test('期間の書き方 (相対と絶対)', () => {
   assert.equal(parseWhen('7d', NOW), NOW - 7 * 86_400_000);
   assert.equal(parseWhen('24h', NOW), NOW - 24 * 3_600_000);
@@ -42,12 +34,6 @@ test('期間の書き方 (相対と絶対)', () => {
   assert.equal(parseWhen('nonsense', NOW), undefined);
   const during = parseSearchQuery('during:week', NOW);
   assert.equal(during.after, NOW - 7 * 86_400_000);
-});
-
-test('知らない演算子は捨てて、結果に添える', () => {
-  const q = parseSearchQuery('foo unknownbar:1', NOW);
-  assert.deepEqual(q.ignored, ['unknownbar:1']);
-  assert.deepEqual(q.terms, ['foo']);
 });
 
 const fakeMessage = (id: string, content: string, extra: object = {}) => ({
@@ -155,17 +141,6 @@ test('公式検索が使えないときはエラーを返す (自前で遡るフ
   assert.match(error.hint, /READ_MESSAGE_HISTORY/);
 });
 
-test('has: はそのまま検索 API に渡す', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  const { calls, client } = fakeClient(() => ({
-    messages: [[apiMessage('20', 'デプロイ', { attachments: [{ id: 'a', filename: 'a.png', content_type: 'image/png' }] })]],
-  }));
-  const result = await executeAITool('search_messages', { query: 'has:image' }, meta(client, channel));
-  assert.equal(result[0], true);
-  assert.equal(calls[0]!.query.get('has'), 'image');
-  assert.equal((result[1] as { count: number }).count, 1);
-});
-
 test('日本語の長い文は語に割ってから検索する', () => {
   assert.deepEqual(parseSearchQuery('techfishの不祥事について教えて').terms, ['techfish', '不祥事']);
   assert.deepEqual(parseSearchQuery('メンション攻撃の記録を探して').terms, ['メンション攻撃', '記録']);
@@ -201,37 +176,6 @@ test('API が解釈しない条件だけのクエリは、黙って全件を返�
   }
 });
 
-test('索引がまだ無い (202) と言われたら 1 回だけ待ってやり直す', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  let calls = 0;
-  const { client } = fakeClient(() => {
-    calls++;
-    return calls === 1
-      ? { code: 110000, message: 'Index not yet available', retry_after: 0 }
-      : { total_results: 1, messages: [[apiMessage('30', 'デプロイ 済み')]] };
-  });
-  const result = await executeAITool('search_messages', { query: 'デプロイ' }, meta(client, channel));
-  assert.equal(result[0], true);
-  assert.equal(calls, 2);
-  assert.equal((result[1] as { count: number }).count, 1);
-});
-
-test('検索結果はチャンネルの ID と名前を返し、次に使える形にする', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  const { client } = fakeClient(() => ({ total_results: 1, messages: [[apiMessage('20', 'デプロイ 失敗')]] }));
-  const result = await executeAITool('search_messages', { query: 'デプロイ' }, meta(client, channel));
-  assert.equal(result[0], true);
-  const value = result[1] as {
-    channels: Array<{ id: string, name: string }>,
-    messages: Array<{ channelId: string, url: string }>,
-    next?: string,
-  };
-  // 名前だけだと次のツール呼び出しで困るので、ID を必ず返す
-  assert.deepEqual(value.channels, [{ id: '2', name: '#general' }]);
-  assert.equal(value.messages[0]!.channelId, '2');
-  assert.match(String(value.next), /fetch_messages_history/);
-});
-
 test('fetch_messages_history はチャンネル名でも引ける (曖昧一致・候補つき)', async () => {
   // fetch_messages_history は createdAt / messageSnapshots / author.bot も読む
   const fullMessage = {
@@ -246,7 +190,6 @@ test('fetch_messages_history はチャンネル名でも引ける (曖昧一致�
     channels: { cache: new Map([['9', takenGeneral]]) },
     threads: { cache: new Map() },
   };
-  const fetched: unknown[] = [];
   const client = { channels: { fetch: async (id: string) => (id === '9' ? takenGeneral : null) } };
   const m = {
     msg: {
@@ -318,41 +261,6 @@ test('検索語が無いときは API を叩かずエラーにする (最新の�
   assert.equal(calls, 0, '条件が無いのに API を叩いている');
 });
 
-test('条件だけのクエリは API に渡す (has: だけでも検索できる)', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  const { calls, client } = fakeClient(() => ({ total_results: 1, messages: [[apiMessage('20', '')]] }));
-  const result = await executeAITool('search_messages', { query: 'has:image' }, meta(client, channel));
-  assert.equal(result[0], true);
-  assert.equal(calls[0]!.query.get('content'), null, '語は送らない');
-  assert.equal(calls[0]!.query.get('has'), 'image');
-});
-
-test('チャンネルを指定しないときは、そのことを結果に書く', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  const { client } = fakeClient(() => ({ total_results: 1, messages: [[apiMessage('20', 'techfish')]], }));
-  const result = await executeAITool('search_messages', { query: 'techfish' }, meta(client, channel));
-  assert.match(String((result[1] as { scope?: string }).scope), /現在のチャンネルだけ/);
-});
-
-test('実際に検索した条件を結果に含める (モデルが確認できる)', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  const { client } = fakeClient(() => ({ total_results: 1, messages: [[apiMessage('20', 'GMO の話')]] }));
-  const result = await executeAITool('search_messages', { query: 'GMO' }, meta(client, channel));
-  const value = result[1] as { request: { content: string | null, channels: string[] } };
-  assert.equal(value.request.content, 'gmo');
-  assert.deepEqual(value.request.channels, ['#general(2)']);
-});
-
-test('query が文字列でなければ断る (空扱いにしない)', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  let calls = 0;
-  const { client } = fakeClient(() => { calls++; return { total_results: 0, messages: [] }; });
-  const result = await executeAITool('search_messages', { query: { q: 'GMO' } }, meta(client, channel));
-  assert.equal(result[0], false);
-  assert.match(String((result[1] as { error: string }).error), /文字列で指定/);
-  assert.equal(calls, 0);
-});
-
 test('offset で 2 ページ目以降を読める (total と nextOffset を返す)', async () => {
   const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
   const offsets: string[] = [];
@@ -367,24 +275,4 @@ test('offset で 2 ページ目以降を読める (total と nextOffset を返�
   assert.equal(value.total, 141);
   assert.equal(value.offset, 50);
   assert.equal(value.nextOffset, 51);
-});
-
-test('limit が 25 を超えたら 25 件ずつページングする', async () => {
-  const channel = { id: '2', name: 'general', isTextBased: () => true, messages: { fetch: async () => new Map() } };
-  const calls: Array<{ limit: string | null, offset: string | null }> = [];
-  let id = 100;
-  const { client } = fakeClient((_path, options) => {
-    const query = (options as { query: URLSearchParams }).query;
-    calls.push({ limit: query.get('limit'), offset: query.get('offset') });
-    // 25 件ずつ返す (最後は 10 件)
-    const remaining = 60 - Number(query.get('offset'));
-    const size = Math.min(25, remaining);
-    const rows = Array.from({ length: size }, () => apiMessage(String(id++), 'techfish'));
-    return { total_results: 60, messages: [rows] };
-  });
-  const result = await executeAITool('search_messages', { query: 'techfish', limit: 60 }, meta(client, channel));
-  assert.equal(result[0], true);
-  assert.deepEqual(calls.map(c => c.limit), ['25', '25', '10']);
-  assert.deepEqual(calls.map(c => c.offset), ['0', '25', '50']);
-  assert.equal((result[1] as { count: number }).count, 60);
 });

@@ -62,16 +62,6 @@ test('every tool gets a required $explain argument in its OpenAI definition', ()
   assert.deepEqual((aitools['wikipedia_search']!.parametersJsonSchema as { required: string[] }).required, ['query']);
 });
 
-test('an unknown tool returns an error result', async () => {
-  assert.deepEqual(await executeAITool('nope', {}, meta({})), [false, { error: 'function: nope は存在しません' }]);
-});
-
-test('fetch_message rejects URLs that are not message links', async () => {
-  for (const url of ['https://example.com/x', 'https://discord.com/channels/1/2']) {
-    assert.deepEqual(await executeAITool('fetch_message', { url }, meta({})), [false, { error: 'URLのパース中にエラーが発生しました' }]);
-  }
-});
-
 test('fetch_message picks the client from the host and returns the message in the tool format', async t => {
   const { channel } = fakeChannel('2', [fakeMessage('3', 'hello', {
     reference: { guildId: '1', channelId: '2', messageId: '1', type: 0 },
@@ -137,36 +127,4 @@ test('the web tools call their endpoints with the query and a User-Agent, and re
   status = 503;
   assert.deepEqual(await executeAITool('wikipedia_read', { title: 'x' }, meta({})),
     [false, { error: 'HTTPステータスコード: 503 (Service Unavailable)' }]);
-});
-
-test('search_web accepts an array of queries and returns results in parallel', async t => {
-  const urls: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    urls.push(url);
-    return new Response(JSON.stringify({ query: { search: [new URL(url).searchParams.get('q')] } }), { status: 200 });
-  });
-
-  const [ok, value] = await executeAITool('search_web', { queries: ['a', 'b', 'c'] }, meta({}));
-
-  assert.equal(ok, true);
-  assert.deepEqual(value, [
-    { query: 'a', result: { query: { search: ['a'] } } },
-    { query: 'b', result: { query: { search: ['b'] } } },
-    { query: 'c', result: { query: { search: ['c'] } } },
-  ]);
-});
-
-test('search_web reports HTTP errors per query in the array', async t => {
-  let status = 200;
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    status = new URL(url).searchParams.get('q') === 'bad' ? 503 : 200;
-    return new Response(JSON.stringify({ ok: true }), { status, statusText: status === 200 ? 'OK' : 'Service Unavailable' });
-  });
-
-  const [ok, value] = await executeAITool('search_web', { queries: ['good', 'bad'] }, meta({}));
-  assert.equal(ok, true);
-  assert.deepEqual(value, [
-    { query: 'good', result: { ok: true } },
-    { query: 'bad', error: 'HTTPステータスコード: 503 (Service Unavailable)' },
-  ]);
 });

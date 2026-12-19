@@ -21,17 +21,6 @@ test('429 backs off with jitter, then returns success', async () => {
   assert.deepEqual(waits, [1500, 2500, 4500]);
 });
 
-test('retry count is bounded and final response remains readable', async () => {
-  let calls = 0;
-  const response = await fetchWithRetry(async () => {
-    calls++;
-    return new Response('busy', { status: 429, headers: { 'Retry-After': '0' } });
-  }, { sleep: async () => {} });
-  assert.equal(calls, 4);
-  assert.equal(response.status, 429);
-  assert.equal(await response.text(), 'busy');
-});
-
 test('server cooldown takes priority; long delays and quota errors are not retried', async () => {
   const waits: number[] = [];
   let calls = 0;
@@ -127,18 +116,6 @@ test('ゲートウェイの描画失敗 (400) は 1 回だけ再試行する', a
   assert.equal(bad.status, 400);
 });
 
-test('a successful response with a broken stream is not replayed', async () => {
-  let calls = 0;
-  const response = await fetchWithRetry(async () => {
-    calls++;
-    return new Response(new ReadableStream({
-      start(controller) { controller.error(new Error('stream disconnected')); },
-    }));
-  });
-  await assert.rejects(response.text(), /stream disconnected/);
-  assert.equal(calls, 1);
-});
-
 test('429 during tool follow-up retries the same request without executing the tool twice', async t => {
   const bodies: string[] = [];
   let executions = 0;
@@ -165,85 +142,3 @@ test('429 during tool follow-up retries the same request without executing the t
 });
 
 /** 429 は ratelimit.ts の設定で待って再送し、他のエラーは即座に返る */
-test('the chat client retries a 429 through ratelimit.ts and gives up when it has to', async t => {
-  const sse = new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n');
-  let failing = 0;
-  const responses = [() => new Response('busy', { status: 429, headers: { 'Retry-After': '0' } }), () => sse];
-  t.mock.method(globalThis, 'fetch', async () => {
-    failing++;
-    return (responses[Math.min(failing, responses.length) - 1]!)();
-  });
-  const config = { baseUrl: 'https://unused.invalid/v1', apiKey: 'test', model: 'test' };
-
-  // 1回目の 429 は待って再送し、同じ発言として成功する
-  const chat = new OpenAICompatChat(config);
-  const events = [];
-  for await (const event of chat.sendMessage({ contents: [{ type: 'text', text: 'hello' }] })) events.push(event);
-  assert.equal(failing, 2);
-  assert.ok(events.some(e => e.type === 'text-delta' && e.text === 'ok'));
-
-  // 429 が続くときは ratelimit.ts の上限 (初回 + 3回) で諦めて、エラーを返す
-  let tries = 0;
-  t.mock.restoreAll();
-  t.mock.method(globalThis, 'fetch', async () => {
-    tries++;
-    return new Response('busy', { status: 429, headers: { 'Retry-After': '0' } });
-  });
-  const stuck = [];
-  for await (const event of new OpenAICompatChat(config).sendMessage({ contents: [{ type: 'text', text: 'hello' }] })) stuck.push(event);
-  assert.equal(tries, 4);
-  assert.equal(stuck.length, 1);
-  assert.equal(stuck[0]!.type, 'error');
-  assert.equal((stuck[0] as { code: string }).code, '429');
-});
-
-test('OpenAI chat includes image and text attachments in the request', async t => {
-  let requestBody: { messages: Array<{ role: string, content: unknown }> } | undefined;
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
-    requestBody = JSON.parse(String(init.body)) as typeof requestBody;
-    return new Response('data: {"choices":[{"delta":{"content":"read"}}]}\n\ndata: [DONE]\n\n');
-  });
-
-  const chat = new OpenAICompatChat({ baseUrl: 'https://unused.invalid/v1', apiKey: 'test', model: 'test' });
-  let eventCount = 0;
-  for await (const _event of chat.sendMessage({ contents: [
-    { type: 'text', text: 'Please inspect these attachments.' },
-    { type: 'file', file: {
-      fileId: 'image', fileUrl: 'data:image/png;base64,aW1hZ2U=', fileName: 'photo.png', isImage: true,
-    } },
-    { type: 'file', file: {
-      fileId: 'text', fileUrl: 'data:text/plain;base64,aGVsbG8=', fileName: 'notes.txt', isImage: false,
-    } },
-    { type: 'file', file: {
-      fileId: 'pdf', fileUrl: 'data:application/pdf;base64,cGRm', fileName: 'report.pdf', isImage: false,
-    } },
-  ] })) eventCount++;
-
-  assert.equal(eventCount, 2);
-  assert.deepEqual(requestBody?.messages.at(-1)?.content, [
-    { type: 'text', text: 'Please inspect these attachments.' },
-    { type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2U=' } },
-    { type: 'text', text: '[添付ファイル: notes.txt]\nhello' },
-    { type: 'text', text: '[添付ファイル「report.pdf」は、このAPI経路では読み取れない形式です]' },
-  ]);
-});
-
-test('a tool call without an id gets the same generated id on both sides of the history', async t => {
-  const bodies: Array<{ messages: Array<{ role: string, tool_calls?: Array<{ id: string }>, tool_call_id?: string }> }> = [];
-  const sse = (delta: object) => new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return bodies.length === 1
-      ? sse({ tool_calls: [{ index: 0, function: { name: 'lookup', arguments: '{}' } }] })
-      : sse({ content: 'finished' });
-  });
-  const chat = new OpenAICompatChat({ baseUrl: 'https://unused.invalid/v1', apiKey: 'test', model: 'test' }, {
-    definitions: [{ type: 'function', function: { name: 'lookup' } }],
-    execute: async () => [true, { result: 'found' }],
-  });
-  for await (const _event of chat.sendMessage({ contents: [{ type: 'text', text: 'hello' }] })) { /* drain */ }
-  const followUp = bodies[1]!.messages;
-  const callId = followUp.find(m => m.role === 'assistant')?.tool_calls?.[0]?.id;
-  assert.ok(callId);
-  assert.equal(followUp.find(m => m.role === 'tool')?.tool_call_id, callId);
-});

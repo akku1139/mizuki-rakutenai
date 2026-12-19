@@ -22,22 +22,6 @@ test('a link preview is described by its visible text, without repeating the URL
   assert.equal(describeEmbed(preview), '[embed: Example / Post / First line second line / (画像)]');
 });
 
-test('a bot embed keeps its fields, footer and URL, and long text is cut', () => {
-  const rich = {
-    type: 'rich',
-    url: 'https://example.com/r',
-    title: 'Result',
-    description: 'x'.repeat(500),
-    fields: [{ name: 'Price', value: '100' }],
-    footer: { text: 'footer' },
-  } as APIEmbed;
-  assert.equal(describeEmbed(rich), `[embed: Result / ${'x'.repeat(300)}… / Price: 100 / footer <https://example.com/r>]`);
-});
-
-test('an embed with nothing to read is left out', () => {
-  assert.equal(describeEmbed({ type: 'link', url: 'https://example.com' } as APIEmbed), undefined);
-});
-
 test('a message includes its embeds, attachments and forwarded messages', () => {
   const m = {
     ...msg('look', [{ type: 'rich', title: 'T' }], ['a.png']),

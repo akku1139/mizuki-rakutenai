@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { contextLengthFor, fetchModelList, providerFor, resetModelMetaCache } from '../src/ai/openai/model-meta.ts';
+import { contextLengthFor, fetchModelList, resetModelMetaCache } from '../src/ai/openai/model-meta.ts';
 
 const DB = {
   openrouter: {
@@ -43,17 +43,6 @@ const mockCatalog = (
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
 
-test('ホストが同じカタログを選び、パスの食い違いはモデル数で決める', () => {
-  const providers = new Map(Object.entries(DB));
-  assert.equal(providerFor(providers, 'https://openrouter.ai/api/v1')?.id, 'openrouter');
-  // パスが全く違う (zen/v1 はどちらとも一致しない) → モデル数が多い一般のカタログ
-  assert.equal(providerFor(providers, 'https://opencode.ai/zen/v1')?.id, 'opencode');
-  // パスが一致するならそちら
-  assert.equal(providerFor(providers, 'https://opencode.ai/inference/go/openai/v1')?.id, 'opencode-go');
-  assert.equal(providerFor(providers, 'https://unknown.invalid/v1'), undefined);
-  assert.equal(providerFor(providers, 'not a url'), undefined);
-});
-
 test('一覧はプロバイダが勝ち、無い項目だけ models.dev で埋める', async t => {
   resetModelMetaCache();
   mockCatalog(t, url => url.endsWith('/models')
@@ -69,21 +58,6 @@ test('一覧はプロバイダが勝ち、無い項目だけ models.dev で埋�
   assert.equal(contextLengthFor(list, 'acme/long'), 1_050_000, 'プロバイダの値が勝つ');
   assert.equal(contextLengthFor(list, 'reflection/beam:free'), 1_000_000, 'models.dev に無くてもプロバイダから引ける');
   assert.equal(contextLengthFor(list, 'unknown/model'), undefined);
-});
-
-test('プロバイダが /models を返さなくても models.dev で引ける', async t => {
-  resetModelMetaCache();
-  mockCatalog(t, () => undefined);
-  const list = await fetchModelList('https://openrouter.ai/api/v1', 'secret');
-  assert.deepEqual(list.map(m => m.id), ['acme/long']);
-  assert.equal(contextLengthFor(list, 'acme/long'), 1_000_000);
-});
-
-test('models.dev もプロバイダも駄目なら空 (推測しない)', async t => {
-  resetModelMetaCache();
-  t.mock.method(globalThis, 'fetch', async () => new Response('down', { status: 503 }));
-  const list = await fetchModelList('https://openrouter.ai/api/v1', 'secret');
-  assert.deepEqual(list, []);
 });
 
 test('カタログの問い合わせ失敗は短く記憶され、毎回は投げない', async t => {

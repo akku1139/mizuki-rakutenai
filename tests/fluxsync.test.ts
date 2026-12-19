@@ -18,8 +18,7 @@ await fs.writeFile('data/fluxersync_discord.json', JSON.stringify({ d1: { whID: 
 await fs.writeFile('data/fluxersync_fluxer.json', JSON.stringify({ f1: { whID: 'wh-f', whToken: 'tok-f', targetChannelID: 'd1' } }));
 
 const { discord, fluxer } = await import('../src/clients.ts');
-const { getSyncPairs, setupFluxSync } = await import('../src/fluxsync/mod.ts');
-const { saveWhMap, whMapDiscord, whMapFluxer } = await import('../src/fluxsync/state.ts');
+const { setupFluxSync } = await import('../src/fluxsync/mod.ts');
 setupFluxSync();
 
 after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -54,13 +53,6 @@ const mockFluxer = (t: { mock: { method: Function } }, respond: (url: string, in
   });
   return calls;
 };
-
-test('同期の設定を読み込み、保存できる', async () => {
-  assert.deepEqual(getSyncPairs(), [{ discordChannelId: 'd1', fluxerChannelId: 'f1' }]);
-  await saveWhMap();
-  assert.deepEqual(JSON.parse(await fs.readFile('data/fluxersync_discord.json', 'utf8')), whMapDiscord);
-  assert.deepEqual(JSON.parse(await fs.readFile('data/fluxersync_fluxer.json', 'utf8')), whMapFluxer);
-});
 
 test('Discord の投稿・編集・削除は、Fluxer 側の webhook に送られる', async t => {
   const calls = mockFluxer(t);

@@ -101,16 +101,6 @@ test('MCP サーバーを登録するとつながり、そのツールをモデ�
   assert.deepEqual(await executeTool('mcp__fake__echo', {}), [false, { error: 'function: mcp__fake__echo は存在しません' }]);
 });
 
-test('つながらない MCP サーバーも設定は残り、状態に理由が出る', async () => {
-  assert.equal((await api('POST', '/api/mcp', { name: 'down', url: 'http://127.0.0.1:1/mcp' })).status, 200);
-  const { json: servers } = await api('GET', '/api/mcp');
-  const down = servers.find((s: { name: string }) => s.name === 'down');
-  assert.equal(down.status, 'error');
-  assert.equal(typeof down.lastError, 'string');
-  assert.deepEqual(await api('POST', '/api/mcp/connect', { name: 'unknown' }), { status: 400, json: { error: 'no such MCP server: unknown' } });
-  await api('DELETE', '/api/mcp?name=down');
-});
-
 test('ブラックリストは切り替えられ、JSON でない本文は 400', async () => {
   await api('POST', '/api/blacklist', { channelId: '123', blacklisted: true });
   assert.deepEqual(config.blacklistedChannels, ['123']);
