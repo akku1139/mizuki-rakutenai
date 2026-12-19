@@ -18,7 +18,10 @@ Evex の Discord サーバーと Fluxer サーバーで起きた次のイベン�
 - 本文が変わっていない編集 (埋め込みの展開など) と、ログ用 webhook 自身の投稿の編集は記録しません
 - キャッシュに無いメッセージが削除された場合、投稿者や本文は取得できません (投稿者は `unknown user` と表示します)
 - Discord の embed の文字数制限を超えないよう、長い本文は末尾を `…` で切り詰めます
-- webhook の設定は環境変数 `DISCORD_LOG_WEBHOOK`、`FLUXER_LOG_WEBHOOK_ID`、`FLUXER_LOG_WEBHOOK_TOKEN` で行います
+- webhook の設定は環境変数 `DISCORD_LOG_WEBHOOK`、`FLUXER_LOG_WEBHOOK_ID`、`FLUXER_LOG_WEBHOOK_TOKEN` で行います。
+  設定されていないプラットフォームでは、警告を出してログを送らずに動きます
+- Discord ではボットの発言の削除・編集を記録しません。Fluxer では記録します
+- ログを送れなかったときは、エラーをログに残して続けます
 
 ## 安価
 
@@ -31,24 +34,6 @@ Evex の Discord サーバーと Fluxer サーバーで起きた次のイベン�
 - ボットの投稿は数えません
 - `=anka` で、そのチャンネルで進行中の安価を `>>n (現在の件数/n) <メッセージの URL>` の形式で一覧表示します
 - 進行中の安価はメモリ上にしかないため、再起動すると消えます
-
-## コイン監視
-
-コードは `src/coinwatch.ts` と `mexc.ts` にあります。Discord でのみ動きます。
-
-MEXC の WebSocket (`wss://wbs-api.mexc.com/ws`) で 114514USDT の約定ストリーム
-(`spot@public.aggre.deals.v3.api.pb@100ms@114514USDT`) を購読し、
-30秒ごとに決まったチャンネル (`1468910632119308289`) へ次の内容を embed で投稿します。
-
-- 現在価格 (直近の約定価格)
-- 動向 (直近の約定が買いか売りか)
-- 直近30秒の出来高
-- 取引回数
-
-- 30秒の間に約定が無かった場合は投稿しません
-- 出来高は約定数量の合計で、単位は基軸通貨 (114514USDT なら 114514) です
-- MEXC のメッセージは protobuf 形式で、`mexc-proto/` の生成コード (Apache-2.0) でデコードします
-- `MexcWebsocketClient` は ping による接続維持と、切断時の再接続を行います
 
 ## MiQ
 

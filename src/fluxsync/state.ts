@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from '../log.ts';
 
 /// Persisted webhook pairs for the Discord <-> Fluxer bridge.
 
-import fs from 'node:fs/promises';
+import { JsonFile } from '../json-file.ts';
 
 export interface WebhookLink {
   whID: string,
@@ -11,19 +10,16 @@ export interface WebhookLink {
   targetChannelID: string,
 }
 
-const readWhMap = async (path: string): Promise<Record<string, WebhookLink>> => {
-  try {
-    return JSON.parse((await fs.readFile(path)).toString()) as Record<string, WebhookLink>;
-  } catch {
-    // 初回起動時などファイルが無い場合は空のマップから始める
-    return {};
-  }
-};
+type WebhookMap = Record<string, WebhookLink>;
 
-export const whMapFluxer = await readWhMap('./data/fluxersync_fluxer.json');
-export const whMapDiscord = await readWhMap('./data/fluxersync_discord.json');
+const fluxerFile = new JsonFile<WebhookMap>('./data/fluxersync_fluxer.json');
+const discordFile = new JsonFile<WebhookMap>('./data/fluxersync_discord.json');
+
+// 初回起動時などファイルが無い場合は空のマップから始める
+export const whMapFluxer = (await fluxerFile.read() ?? {}) as WebhookMap;
+export const whMapDiscord = (await discordFile.read() ?? {}) as WebhookMap;
 
 export const saveWhMap = async (): Promise<void> => {
-  await fs.writeFile('./data/fluxersync_fluxer.json', JSON.stringify(whMapFluxer));
-  await fs.writeFile('./data/fluxersync_discord.json', JSON.stringify(whMapDiscord));
+  await fluxerFile.write(whMapFluxer);
+  await discordFile.write(whMapDiscord);
 };

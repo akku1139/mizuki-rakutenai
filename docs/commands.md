@@ -40,12 +40,12 @@
 
 実行できるのはハードコードされた特定のユーザーだけです。詳しくは [fluxsync.md](fluxsync.md) を参照してください。
 
-## `purge.js` (別プロセス・Discord のみ)
+## `purge.ts` (別プロセス・Discord のみ)
 
-`purge.js` を別に起動している場合に限り使えます。
+`purge.ts` を別に起動している場合に限り使えます。
 
 | コマンド | 動作 |
 |---|---|
 | `!purge [メッセージ ID]` | 直近3時間のメッセージを一括削除します。特定のロールを持つ人だけが実行できます |
 
-詳しくは [scripts.md](scripts.md#purgejs) を参照してください。
+詳しくは [scripts.md](scripts.md#purgets) を参照してください。

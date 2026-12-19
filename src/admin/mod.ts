@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/// LAN 向けの読み取り専用管理パネル (Node 組み込み http)。
+/// LAN 向けの管理パネル (Node 組み込み http)。
+///
+/// bot の状態を見るだけでなく、MCP サーバーの設定・チャンネルのブラックリスト・
+/// バックグラウンドジョブの発行もできる。`admin.token` を設定しない限り認証は無いので、
+/// 外部には公開しないこと (docs/admin.md)。この挙動は動いている環境が前提にしているので、変えないこと。
+///
+/// ここは HTTP の受け口 (認証、応答、エラー)。API の一覧は routes.ts。
 
-import http from 'node:http';
 import fs from 'node:fs';
-import { config, get, saveConfig } from '../config.ts';
-import { getLogEntries, log } from '../log.ts';
-import { getAIStatus } from '../ai/mod.ts';
-import { getAllPrefs } from '../ai/prefs.ts';
-import { getAnkas } from '../anka.ts';
-import { getSyncPairs } from '../fluxsync/mod.ts';
-import { cancelJob, clearFinishedJobs, enqueueJob, getJob, jobSummary, listJobs } from '../jobs/mod.ts';
-import { discord, fluxer } from '../clients.ts';
-import { getMcpStatus, applyMcpConfigs, connectMcpServer, startMcpOAuth } from '../ai/mcp-registry.ts';
-
-const PORT = get(config, 'admin.port', 8080);
-const TOKEN = get(config, 'admin.token', null);
+import http from 'node:http';
+import { settings } from '../config.ts';
+import { log } from '../log.ts';
+import { NotFound } from './http.ts';
+import { routes } from './routes.ts';
 
 const UI = fs.readFileSync(new URL('./ui.html', import.meta.url), 'utf8');
 
@@ -27,206 +25,47 @@ const send = (res: http.ServerResponse, status: number, body: string, type = 'te
 const json = (res: http.ServerResponse, status: number, data: unknown): void =>
   send(res, status, JSON.stringify(data), 'application/json; charset=utf-8');
 
-const authorized = (req: http.IncomingMessage): boolean => {
-  if (!TOKEN) return true;
-  const h = req.headers['authorization'] ?? '';
-  return h === `Bearer ${TOKEN}`;
+const readBody = async (req: http.IncomingMessage): Promise<string> => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  return body;
 };
 
+/** トークンが設定されているときだけ、`Authorization: Bearer <token>` を求める */
+const authorized = (req: http.IncomingMessage): boolean => {
+  const token = settings.admin.token();
+  return !token || req.headers['authorization'] === `Bearer ${token}`;
+};
+
+const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  // 画面そのものは認証なしで返す (トークンは画面から入力する)
+  if (url.pathname === '/' || url.pathname === '/index.html') return send(res, 200, UI, 'text/html; charset=utf-8');
+  if (!authorized(req)) return json(res, 401, { error: 'unauthorized' });
+
+  const route = routes[url.pathname];
+  const handler = route?.[req.method as 'GET' | 'POST' | 'DELETE'] ?? route?.ANY;
+  if (handler === undefined) return json(res, 404, { error: 'not found' });
+
+  json(res, 200, await handler({
+    query: url.searchParams,
+    body: async <T>() => JSON.parse(await readBody(req)) as T,
+  }));
+};
+
+/** 入力の誤りも、処理中の失敗 (MCP につながらない等) も、理由を返す */
+const fail = (res: http.ServerResponse, e: unknown): void => {
+  if (res.headersSent) return;
+  json(res, e instanceof NotFound ? 404 : 400, { error: e instanceof Error ? e.message : String(e) });
+};
+
+/** 管理パネルの HTTP サーバー (待ち受けは始めない) */
+export const createAdminServer = (): http.Server =>
+  http.createServer((req, res) => void handle(req, res).catch(e => fail(res, e)));
+
 export const setupAdmin = (): void => {
-  const server = http.createServer(async (req, res) => {
-    const url = req.url ?? '/';
-  const parsed = new URL(url, 'http://localhost');
-  if (parsed.pathname === '/' || parsed.pathname === '/index.html') {
-    send(res, 200, UI, 'text/html; charset=utf-8');
-    return;
-  }
-  if (!authorized(req)) { json(res, 401, { error: 'unauthorized' }); return; }
-  if (parsed.pathname === '/api/status') {
-    json(res, 200, { ...getAIStatus(), ankas: getAnkas() });
-    return;
-  }
-  if (parsed.pathname === '/api/sync') {
-    json(res, 200, getSyncPairs());
-    return;
-  }
-  if (parsed.pathname === '/api/ai-prefs') {
-    json(res, 200, getAllPrefs());
-    return;
-  }
-  if (parsed.pathname === '/api/logs') {
-    json(res, 200, getLogEntries());
-    return;
-  }
-  if (parsed.pathname === '/api/mcp' && req.method === 'GET') {
-    const statuses = new Map(getMcpStatus().map(s => [s.name, s]));
-    const out = (config.mcpServers ?? []).map(c => ({ ...c, ...(statuses.get(c.name) ?? {}) }));
-    json(res, 200, out);
-    return;
-  }
-  if (parsed.pathname === '/api/mcp' && req.method === 'POST') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', async () => {
-      try {
-        const cfg = JSON.parse(body);
-        config.mcpServers = config.mcpServers ?? [];
-        const idx = config.mcpServers.findIndex(c => c.name === cfg.name);
-        if (idx >= 0) config.mcpServers[idx] = cfg;
-        else config.mcpServers.push(cfg);
-        saveConfig();
-        applyMcpConfigs(config.mcpServers);
-        try { await connectMcpServer(cfg.name); } catch {}
-        json(res, 200, { ok: true });
-      } catch (e: any) {
-        json(res, 400, { error: e?.message ?? String(e) });
-      }
-    });
-    return;
-  }
-  if (parsed.pathname === '/api/mcp' && req.method === 'DELETE') {
-    const name = parsed.searchParams.get('name');
-    if (!name) { json(res, 400, { error: 'name required' }); return; }
-    config.mcpServers = (config.mcpServers ?? []).filter(c => c.name !== name);
-    saveConfig();
-    applyMcpConfigs(config.mcpServers);
-    json(res, 200, { ok: true });
-    return;
-  }
-  if (parsed.pathname === '/api/mcp/oauth' && req.method === 'POST') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', async () => {
-      try {
-        const { name } = JSON.parse(body);
-        const r = await startMcpOAuth(name);
-        json(res, 200, r);
-      } catch (e: any) {
-        json(res, 400, { error: e?.message ?? String(e) });
-      }
-    });
-    return;
-  }
-  if (parsed.pathname === '/api/mcp/connect' && req.method === 'POST') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', async () => {
-      try {
-        const { name } = JSON.parse(body);
-        await connectMcpServer(name);
-        json(res, 200, { ok: true });
-      } catch (e: any) {
-        json(res, 400, { error: e?.message ?? String(e) });
-      }
-    });
-    return;
-  }
-  if (parsed.pathname === '/api/channels' && req.method === 'GET') {
-    const out: Array<{ id: string, name: string, platform: string, position?: number, blacklisted: boolean }> = [];
-    for (const [client, platform] of [[discord, 'discord'], [fluxer, 'fluxer']] as const) {
-      for (const g of client.guilds.cache.values()) {
-        const cats = new Map((g.channels.cache.filter((c: any) => c.type === 4).map((c: any) => [c.id, c.name])));
-        const channels = [...g.channels.cache.values()]
-          .filter((c: any) => c.isTextBased && c.isTextBased())
-          .sort((a: any, b: any) => (a.rawPosition ?? a.position ?? 0) - (b.rawPosition ?? b.position ?? 0));
-        for (const c of channels) {
-          const cat = c.parentId ? cats.get(c.parentId) : undefined;
-          out.push({ id: c.id, name: `${g.name} / ${cat ? cat + ' / ' : ''}${c.name}`, platform, position: (c as any).rawPosition ?? (c as any).position ?? 0, blacklisted: (config.blacklistedChannels ?? []).includes(c.id) || (!!c.parentId && (config.blacklistedChannels ?? []).includes(c.parentId)) });
-        }
-        let threads: any[] = [];
-        try {
-          const fetched = await (g as any).threads?.fetchActive?.();
-          threads = fetched ? [...fetched.threads.values()] : [...((g as any).threads?.cache?.values?.() ?? [])];
-        } catch {
-          threads = [...((g as any).threads?.cache?.values?.() ?? [])];
-        }
-        for (const t of threads) {
-          let parent = t.parent;
-          if (!parent && t.parentId) {
-            try { parent = await client.channels.fetch(t.parentId); } catch { parent = null; }
-          }
-          const cat = parent?.parentId ? cats.get(parent.parentId) : undefined;
-          const parentName = parent?.name ?? (t.parentId ? t.parentId : '?');
-          out.push({ id: t.id, name: `${g.name} / ${cat ? cat + ' / ' : ''}#${parentName} / ${t.name}`, platform, position: (t as any).rawPosition ?? 0, blacklisted: (config.blacklistedChannels ?? []).includes(t.id) || (!!t.parentId && (config.blacklistedChannels ?? []).includes(t.parentId)) });
-        }
-      }
-    }
-    json(res, 200, out);
-    return;
-  }
-  if (parsed.pathname === '/api/blacklist' && req.method === 'POST') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', () => {
-      try {
-        const { channelId, blacklisted } = JSON.parse(body);
-        // スレッドの場合は親チャンネルIDを保存する
-        let targetId = channelId;
-        for (const client of [discord, fluxer]) {
-          for (const g of client.guilds.cache.values()) {
-            const ch = g.channels.cache.get(channelId) ?? (g as any).threads?.cache?.get?.(channelId);
-            if (ch && 'parentId' in ch && ch.parentId) { targetId = ch.parentId; break; }
-          }
-        }
-        config.blacklistedChannels = config.blacklistedChannels ?? [];
-        if (blacklisted) {
-          if (!config.blacklistedChannels.includes(targetId)) config.blacklistedChannels.push(targetId);
-        } else {
-          config.blacklistedChannels = config.blacklistedChannels.filter(x => x !== targetId);
-        }
-        saveConfig();
-        json(res, 200, { ok: true });
-      } catch (e: any) {
-        json(res, 400, { error: e?.message ?? String(e) });
-      }
-    });
-    return;
-  }
-  if (parsed.pathname === '/api/jobs' && req.method === 'GET') {
-    const id = parsed.searchParams.get('id');
-    if (id !== null) {
-      const job = getJob(id);
-      if (job === undefined) { json(res, 404, { error: 'no such job' }); return; }
-      json(res, 200, job);
-      return;
-    }
-    json(res, 200, { ...jobSummary(), jobs: listJobs() });
-    return;
-  }
-  if (parsed.pathname === '/api/jobs' && req.method === 'POST') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', () => {
-      try {
-        const request = JSON.parse(body) as Parameters<typeof enqueueJob>[0];
-        json(res, 200, enqueueJob(request));
-      } catch (e: any) {
-        json(res, 400, { error: e?.message ?? String(e) });
-      }
-    });
-    return;
-  }
-  if (parsed.pathname === '/api/jobs/cancel' && req.method === 'POST') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', () => {
-      try {
-        const { id } = JSON.parse(body) as { id?: string };
-        if (typeof id !== 'string') { json(res, 400, { error: 'id required' }); return; }
-        json(res, 200, { ok: cancelJob(id) });
-      } catch (e: any) {
-        json(res, 400, { error: e?.message ?? String(e) });
-      }
-    });
-    return;
-  }
-  if (parsed.pathname === '/api/jobs/clear' && req.method === 'POST') {
-    json(res, 200, { removed: clearFinishedJobs() });
-    return;
-  }
-  json(res, 404, { error: 'not found' });
-  });
-  server.listen(PORT, () => {
-    log(`admin panel listening on http://0.0.0.0:${PORT}/`);
+  const port = settings.admin.port();
+  createAdminServer().listen(port, () => {
+    log(`admin panel listening on http://0.0.0.0:${port}/`);
   });
 };

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from './log.ts';
 
 /// Small platform-independent helpers.
+
+import { error } from './log.ts';
 
 /** 改行を優先して切る (コードブロックを考えない素朴な分割) */
 const splitPlain = (text: string, len: number): Array<string> => {

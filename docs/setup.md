@@ -18,11 +18,14 @@ pnpm install
 cp .env.example .env
 ```
 
-`@evex/rakutenai` は JSR から取得します (`jsr:^0.1.19`)。
+`@evex/rakutenai` は JSR から取得します (`jsr:^0.1.21`)。
 
 ## 環境変数
 
 `.env` に記入します。`.env` は `.gitignore` 済みです。
+
+値は「`data/config.json` > 環境変数 > 既定値」の順で決まります。この順番と環境変数の名前は
+`src/config.ts` の `settings` にまとめてあります。
 
 ### 必須
 
@@ -30,17 +33,14 @@ cp .env.example .env
 |---|---|
 | `DISCORD_TOKEN` | Discord ボットのトークン |
 | `FLUXER_TOKEN` | Fluxer ボットのトークン |
-| `DISCORD_LOG_WEBHOOK` | Discord 側のサーバーログを送る webhook の URL |
-| `FLUXER_LOG_WEBHOOK_ID` | Fluxer 側のサーバーログを送る webhook の ID |
-| `FLUXER_LOG_WEBHOOK_TOKEN` | 同じ webhook のトークン |
-
-`DISCORD_LOG_WEBHOOK` が未設定だと起動時に例外で落ちます。
-`FLUXER_LOG_WEBHOOK_ID` / `FLUXER_LOG_WEBHOOK_TOKEN` が未設定だと、Fluxer 側のログ送信が失敗します。
 
 ### 任意
 
 | 変数 | 既定値 | 用途 |
 |---|---|---|
+| `DISCORD_LOG_WEBHOOK` | なし | Discord 側のサーバーログを送る webhook の URL。未設定なら Discord 側のログは送りません |
+| `FLUXER_LOG_WEBHOOK_ID` | なし | Fluxer 側のサーバーログを送る webhook の ID |
+| `FLUXER_LOG_WEBHOOK_TOKEN` | なし | 同じ webhook のトークン。ID とトークンのどちらかが未設定なら Fluxer 側のログは送りません |
 | `AI_PROVIDER` | `rakutenai` | ユーザーが `aimodel` で選んでいない場合に使う AI プロバイダ (`rakutenai` / `openai`) |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI 互換 API のベース URL (末尾の `/` は付けない) |
 | `OPENAI_API_KEY` | (空) | OpenAI 互換 API のキー |
@@ -94,4 +94,3 @@ pnpm start   # node --env-file=.env index.ts
 - AI の会話履歴 (チャンネル × ユーザーごと)
 - 進行中の安価
 - チャンネル同期で使うメッセージ ID の対応表 (再起動前のメッセージへの返信とリアクションは同期されません)
-- コイン監視で集計中の出来高

@@ -1,58 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// 会話履歴が、次のリクエストで通用する形のまま残るかを見る (ツール呼び出し、空の返答、思考過程)。
+//
+// 壊れた履歴は OpenAI 互換 API では 400 になり、`src/ai/mod.ts` はエラーの返った会話を
+// 捨てる。つまり「ツール呼び出しが次から消える」と「会話がリセットされる」は
+// 同じ現象の裏表になりうる。
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenAICompatChat } from '../src/ai/openai.ts';
+import { OpenAICompatChat } from '../src/ai/openai/session.ts';
+import type { ToolSpec } from '../src/ai/types.ts';
 
-type Body = { messages: Array<{ role: string, content: unknown }> };
+type Message = { role: string, content?: unknown, tool_calls?: Array<{ id: string }>, tool_call_id?: string, [k: string]: unknown };
+type Body = { messages: Message[], tools?: unknown };
 
-const sse = (delta: object) => new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
-const toolCall = () => sse({ tool_calls: [{ index: 0, id: 'call_1', function: { name: 'lookup', arguments: '{}' } }] });
-const tools = {
+const config = { baseUrl: 'https://llm.invalid/v1', apiKey: 'secret', model: 'test-model' };
+
+const stream = (...pieces: string[]) => new Response(new ReadableStream({
+  start(controller) {
+    for (const p of pieces) controller.enqueue(new TextEncoder().encode(p));
+    controller.close();
+  },
+}));
+const data = (chunk: object) => `data: ${JSON.stringify(chunk)}\n\n`;
+const delta = (d: object) => data({ choices: [{ delta: d }] });
+const done = 'data: [DONE]\n\n';
+const toolCall = (id: string, name = 'lookup') =>
+  delta({ tool_calls: [{ index: 0, id, function: { name, arguments: '{}' } }] });
+
+/** リクエストを記録し、n 回目の呼び出しに responses[n-1] を返す (足りなければ最後を使い回す)。 */
+const mockFetch = (t: { mock: { method: Function } }, ...responses: Array<() => Response>) => {
+  const bodies: Body[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)) as Body);
+    return responses[Math.min(bodies.length, responses.length) - 1]!();
+  });
+  return bodies;
+};
+
+const tools = (execute: ToolSpec['execute']): ToolSpec => ({
   definitions: [{ type: 'function', function: { name: 'lookup' } }],
-  execute: async () => [true, { result: 'found' }] as [true, unknown],
-};
-const say = async (chat: OpenAICompatChat, text: string) => {
-  for await (const _event of chat.sendMessage({ contents: [{ type: 'text', text }] })) { /* drain */ }
-};
-
-test('a heavy tool turn keeps the previous one in the history', async t => {
-  const bodies: Body[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return bodies.length === 1 ? toolCall() : sse({ content: 'ok' });
-  });
-  const chat = new OpenAICompatChat({ baseUrl: 'https://unused.invalid/v1', apiKey: 'test', model: 'test' }, tools);
-  for (let i = 0; i < 45; i++) await say(chat, `turn ${i}`);
-  assert.ok(bodies.at(-1)!.messages.some(m => m.content === 'turn 0'), '古いターンが消えている');
+  execute,
 });
 
-test('an empty reply after a tool call keeps the tool exchange', async t => {
-  const bodies: Body[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
-    bodies.push(JSON.parse(String(init.body)));
-    if (bodies.length === 1) return toolCall();
-    if (bodies.length === 2) return sse({}); // 空応答
-    return sse({ content: 'ok' });
-  });
-  const chat = new OpenAICompatChat({ baseUrl: 'https://unused.invalid/v1', apiKey: 'test', model: 'test' }, tools);
-  await say(chat, 'first');
-  await say(chat, 'second');
-  // ツールを実行したターンは残す (消すと次のリクエストで「何を調べたか」を失う)
-  assert.deepEqual(bodies[2]?.messages.slice(0, 3), [
-    { role: 'user', content: 'first' },
-    { role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
-    { role: 'tool', content: '{"result":"found"}', tool_call_id: 'call_1' },
-  ]);
-  assert.deepEqual(bodies[2]?.messages.at(-1), { role: 'user', content: 'second' });
+const say = async (chat: OpenAICompatChat, text: string, onError?: (error: unknown) => void) => {
+  try {
+    for await (const _event of chat.sendMessage({ contents: [{ type: 'text', text }] })) { /* drain */ }
+  } catch (error) {
+    onError?.(error);
+  }
+};
+
+/** 引用の対応が取れている (= プロバイダに 400 を食らわない) 履歴か。 */
+const assertToolExchangesAreComplete = (messages: Message[]) => {
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== 'assistant' || !message.tool_calls?.length) continue;
+    for (const call of message.tool_calls) {
+      const answer = messages.slice(index + 1).find(m => m.role === 'tool' && m.tool_call_id === call.id);
+      assert.ok(answer, `assistant のツール呼び出し ${call.id} に対する tool メッセージが無い`);
+      assert.equal(typeof answer.content, 'string', `tool メッセージ ${call.id} の content が文字列でない`);
+    }
+  }
+};
+
+test('ツールが例外を投げても、履歴には対応の取れた tool メッセージが残る', async t => {
+  const bodies = mockFetch(t,
+    () => stream(toolCall('call_1'), done),
+    () => stream(delta({ content: 'recovered' }), done),
+    () => stream(delta({ content: 'next' }), done),
+  );
+  const chat = new OpenAICompatChat(config, tools(async () => { throw new Error('tool exploded'); }));
+
+  let thrown: unknown;
+  await say(chat, 'turn1', error => { thrown = error; });
+  await say(chat, 'turn2');
+
+  assertToolExchangesAreComplete(bodies.at(-1)!.messages);
+  assert.ok(thrown || bodies.at(-1)!.messages.some(m => m.role === 'tool'), '例外が外に漏れ、tool メッセージも無い');
 });
 
-test('an empty reply with no tool call still rolls the turn back', async t => {
-  const bodies: Body[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return bodies.length === 1 ? sse({}) : sse({ content: 'ok' });
+test('ツールが undefined を返しても、tool メッセージには content が入る', async t => {
+  const bodies = mockFetch(t,
+    () => stream(toolCall('call_1', 'noop'), done),
+    () => stream(delta({ content: 'ok' }), done),
+  );
+  const chat = new OpenAICompatChat(config, tools(async () => [true, undefined]));
+
+  await say(chat, 'turn1');
+  assertToolExchangesAreComplete(bodies[1]!.messages);
+});
+
+test('ツールを呼んだターンが空の返答で終わっても、ツール呼び出しは次のターンに残る', async t => {
+  const bodies = mockFetch(t,
+    () => stream(toolCall('call_1'), done),
+    () => stream(done),                        // 最終応答が空 (本文もツール呼び出しも無い)
+    () => stream(delta({ content: 'next' }), done),
+  );
+  const chat = new OpenAICompatChat(config, tools(async () => [true, { found: 42 }]));
+
+  await say(chat, 'turn1');
+  await say(chat, 'turn2');
+  const messages = bodies.at(-1)!.messages;
+  assert.ok(messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_1'), 'ツール呼び出しが履歴ごと消えている');
+  assertToolExchangesAreComplete(messages);
+});
+
+test('思考過程を返すモデルでは、そのターンの思考過程だけを再送する', async t => {
+  const bodies = mockFetch(t,
+    () => stream(delta({ reasoning_content: '考えた' }), delta({ content: 'a1' }), done),
+    () => stream(delta({ content: 'a2' }), done),
+    () => stream(delta({ content: 'a3' }), done),
+  );
+  const chat = new OpenAICompatChat(config);
+  await say(chat, 'q1');
+  await say(chat, 'q2');
+  await say(chat, 'q3');
+
+  const assistants = bodies[2]!.messages.filter(m => m.role === 'assistant');
+  assert.equal(assistants[0]!.reasoning_content, '考えた');
+  assert.equal(assistants[1]!.reasoning_content, undefined, '思考過程の無かったターンはフィールドごと省く');
+});
+
+/** 1ターンで rounds 回ツールを呼んでから答えるモデルを模す。 */
+const heavyTurn = (
+  t: { mock: { method: Function } },
+  rounds: number,
+  record: (body: Body) => void,
+) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as Body;
+    record(body);
+    calls = body.messages.at(-1)!.role === 'user' ? 1 : calls + 1;
+    return calls <= rounds
+      ? stream(toolCall(`call_${calls}`, 'search_messages'), done)
+      : stream(delta({ content: `answer ${calls}` }), done);
   });
-  const chat = new OpenAICompatChat({ baseUrl: 'https://unused.invalid/v1', apiKey: 'test', model: 'test' }, tools);
+};
+
+test('ツールを大量に呼んだターンでも、前のターンは履歴に残る', async t => {
+  const bodies: Body[] = [];
+  // 2026-10-28 の本番ログと同じ 40 回 (search_messages 27 + Notion 12 + fetch_messages_history 1)
+  heavyTurn(t, 40, body => bodies.push(body));
+  const chat = new OpenAICompatChat(config, {
+    definitions: [{ type: 'function', function: { name: 'search_messages' } }],
+    execute: async () => [true, { rows: 'x'.repeat(2000) }],
+  });
+
+  await say(chat, 'turn1');
+  await say(chat, 'turn2');
+
+  const messages = bodies.at(-1)!.messages;
+  assert.ok(messages.length > 1, `2ターン目の履歴が ${messages.length} 件しかない`);
+  assert.ok(messages.some(m => m.role === 'user' && m.content === 'turn1'), '前のターンの発言が消えている');
+  assertToolExchangesAreComplete(messages);
+});
+
+test('思考過程を返すモデルには、ツール呼び出しの assistant に reasoning を必ず付ける', async t => {
+  const bodies = mockFetch(t,
+    // 1 ラウンド目: 思考過程つきでツールを呼ぶ
+    () => stream(delta({ reasoning_content: 'まず調べる' }), toolCall('call_1'), done),
+    // 2 ラウンド目: 思考過程なしで本文を返す
+    () => stream(delta({ content: 'answer' }), done),
+    // 次のターン
+    () => stream(delta({ content: 'next' }), done),
+  );
+  const chat = new OpenAICompatChat(config, tools(async () => [true, { found: 42 }]));
+
+  await say(chat, 'turn1');
+  await say(chat, 'turn2');
+
+  const assistant = bodies.at(-1)!.messages.find(m => m.role === 'assistant' && m.tool_calls?.length)!;
+  assert.equal(assistant.reasoning_content, 'まず調べる', 'ツール呼び出しの直前の思考過程が消えている');
+  // 思考過程の無かった本文のターンには付けない (フィールドを知らないプロバイダ対策)
+  const plain = bodies.at(-1)!.messages.find(m => m.role === 'assistant' && !m.tool_calls?.length)!;
+  assert.equal(plain.reasoning_content, undefined);
+});
+
+test('思考過程を一度も返さないモデルには reasoning を付けない', async t => {
+  const bodies = mockFetch(t,
+    () => stream(toolCall('call_1'), done),
+    () => stream(delta({ content: 'answer' }), done),
+  );
+  const chat = new OpenAICompatChat(config, tools(async () => [true, {}]));
+  await say(chat, 'turn1');
+  for (const message of bodies[1]!.messages) {
+    assert.equal(message.reasoning_content, undefined);
+    assert.equal(message.reasoning, undefined);
+  }
+});
+
+test('ツール一覧は毎リクエストで引き直す (MCP の再接続で増減する)', async t => {
+  const bodies = mockFetch(t,
+    () => stream(delta({ content: 'one' }), done),
+    () => stream(delta({ content: 'two' }), done),
+  );
+  let definitions: Array<Record<string, unknown>> = [];
+  // 最初は MCP が繋がっていない (ツール 0 件)
+  const chat = new OpenAICompatChat(config, { definitions: () => definitions, execute: async () => [true, {}] });
+  await say(chat, 'turn1');
+  assert.equal(bodies[0]!.tools, undefined, 'ツールが無いときは tools を送らない');
+
+  // 途中で MCP が繋がった
+  definitions = [{ type: 'function', function: { name: 'mcp__GitHub__get_file_contents' } }];
+  await say(chat, 'turn2');
+  assert.deepEqual(bodies[1]!.tools, definitions, '次のリクエストからツールが載る');
+
+  // 逆に切れたら消える
+  definitions = [];
+  await say(chat, 'turn3');
+  assert.equal(bodies.at(-1)!.tools, undefined, '切れたら送らない');
+});
+
+test('ツールも呼ばず空の返答で終わったターンは、無かったことにする', async t => {
+  const bodies = mockFetch(t, () => stream(delta({}), done), () => stream(delta({ content: 'ok' }), done));
+  const chat = new OpenAICompatChat(config, tools(async () => [true, {}]));
   await say(chat, 'first');
   await say(chat, 'second');
-  assert.deepEqual(bodies[1]?.messages, [{ role: 'user', content: 'second' }]);
+  assert.deepEqual(bodies[1]!.messages, [{ role: 'user', content: 'second' }]);
 });

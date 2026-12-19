@@ -1,168 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from '../log.ts';
 
 /// Mention-triggered AI assistant (RakutenAI / OpenAI互換API).
+///
+/// ここは入口だけを持つ。
+/// - 反応する条件とコマンド: このファイルと commands.ts
+/// - 会話の保管と順番: sessions.ts
+/// - モデルに渡す入力: input.ts
+/// - モデルの回し方: agent.ts (バックグラウンドジョブと共通)
+/// - Discord への出し方: reply.ts
 
-import {
-  type Message,
-  MessageReferenceType,
-  TextChannel,
-  ThreadChannel,
-  type OmitPartialGroupDMChannel,
-  type Snowflake,
-} from 'discord.js';
-import { type Thread, User } from '@evex/rakutenai';
-import process from 'node:process';
-import { config, get } from '../config.ts';
+import { TextChannel, ThreadChannel, type Message, type OmitPartialGroupDMChannel, type Snowflake } from 'discord.js';
 import { DISCORD_USER_ID, discord, FLUXER_USER_ID, fluxer } from '../clients.ts';
-import { whMapFluxer } from '../fluxsync/state.ts';
-import { createFileFromUrl, getFileName, isEffectivelyEmpty, numberMessageLinks, splitLongString, suppressEmbeds } from '../utils.ts';
-import { formatUsage, runAgent } from './agent.ts';
-import { buildContextBlock } from './context.ts';
-import { recall } from '../memory/recall.ts';
-import { loadMemory } from '../memory/store.ts';
-import { embedImageUrls } from './embeds.ts';
-import { OpenAICompatChat } from './openai.ts';
-import { getUserProvider, loadPrefs, setUserProvider } from './prefs.ts';
-import { buildSystemPrompt } from './prompt.ts';
-import { getAitoolsSpec, refreshMcpTools } from './tools.ts';
-import { connectAllMcp } from './mcp-registry.ts';
-import type { AIEvent, ChatContents, ChatSession, ProviderName } from './types.ts';
-import { isProviderName, PROVIDERS } from './types.ts';
+import { error, info } from '../log.ts';
+import { connectAllMcp } from '../mcp/registry.ts';
+import { runAgent } from './agent.ts';
+import { runCommand } from './commands.ts';
+import { buildInput } from './input.ts';
+import { getUserProvider, loadPrefs } from './prefs.ts';
+import { defaultProvider } from './providers.ts';
+import { Reply, showTyping } from './reply.ts';
+import { conversationFor, conversationKey, dropConversation, inTurn } from './sessions.ts';
 
-/** RakutenAIのThreadをChatSessionに適合させる */
-class RakutenAIChat implements ChatSession {
-  readonly label = 'rakutenai';
-  readonly id: string;
-  readonly t: Thread;
-
-  constructor(t: Thread) {
-    this.t = t;
-    this.id = t.id;
-  }
-
-  uploadFile(opts: { file: File, isImage?: boolean }) {
-    return this.t.uploadFile(opts);
-  }
-
-  async *sendMessage(message: {
-    mode?: 'USER_INPUT' | 'DEEP_THINK' | 'AI_READ',
-    contents: ChatContents,
-  }): AsyncGenerator<AIEvent> {
-    yield* this.t.sendMessage({
-      mode: message.mode ?? 'USER_INPUT',
-      contents: message.contents,
-    } as never);
-  }
-}
-
-/** The message and the messages forwarded in it, whose attachments and embeds live in the snapshots. */
-const withSnapshots = (m: Message<boolean>) => [m, ...m.messageSnapshots.values()];
-
-/**
- * The replied-to message and the posts by the same author around it,
- * which often carry the images or links the question is about.
- * Replies to our own messages are skipped; the conversation already has them.
- */
-const fetchRepliedMessages = async (m: OmitPartialGroupDMChannel<Message<boolean>>): Promise<Message<boolean>[]> => {
-  // 転送も reference を持つが、中身は messageSnapshots にある
-  if (!m.reference || m.reference.type === MessageReferenceType.Forward || m.reference.channelId !== m.channelId) return [];
-  const refId = m.reference.messageId;
-  if (!refId) return [];
-  try {
-    const ref = await m.channel.messages.fetch(refId);
-    if (ref.author.id === DISCORD_USER_ID || ref.author.id === FLUXER_USER_ID) return [];
-    const around = await m.channel.messages.fetch({ around: refId, limit: 10 });
-    return [...around.values()]
-      .filter(msg => msg.author.id === ref.author.id && msg.id !== m.id)
-      .sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-  } catch (e) {
-    error('failed to fetch the replied message:', e);
-    return [];
-  }
-};
-
-interface ChatEntry {
-  t: ChatSession,
-  q: Promise<void>,
-  lastIds: Snowflake[],
-  provider: ProviderName,
-}
-
-/** 既定のプロバイダ (env: AI_PROVIDER、未指定なら rakutenai) */
-const defaultProvider = (): ProviderName => {
-  const v = get(config, 'ai.defaultProvider', process.env['AI_PROVIDER'] ?? 'rakutenai');
-  return isProviderName(v) ? v : 'rakutenai';
-};
-
-/**
- * チャンネルごとの新しいセッションを作る。
- * - rakutenai: システムプロンプトは毎回の入力の先頭に結合して渡す (サーバー側でツールを提供)
- * - openai: 環境変数 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL を使用し、
- *   システムプロンプトは setSystemPrompt で渡す。ツール (function calling) もこちらにのみ渡す
- */
-export const createChatSession = async (
-  provider: ProviderName,
-  meta?: { guildName?: string, channelName?: string },
-): Promise<ChatSession> => {
-  if (provider === 'openai') {
-    const active = get(config, 'ai.activeOpenaiProfile', null);
-    const profile = active ? get(config, `ai.openaiProfiles.${active}`, {}) : {};
-    const chat = new OpenAICompatChat(
-      {
-        baseUrl: profile.baseUrl ?? get(config, 'ai.openaiProfiles.openai.baseUrl', process.env['OPENAI_BASE_URL'] ?? 'https://api.openai.com/v1'),
-        apiKey: profile.apiKey ?? get(config, 'ai.openaiProfiles.openai.apiKey', process.env['OPENAI_API_KEY'] ?? ''),
-        model: profile.model ?? get(config, 'ai.openaiProfiles.openai.model', process.env['OPENAI_MODEL'] ?? 'gpt-4o-mini'),
-        contextWindowTokens: profile.contextWindowTokens ?? get(config, 'ai.contextWindowTokens', undefined),
-      },
-      getAitoolsSpec(),
-    );
-    if (meta?.guildName !== undefined && meta.channelName !== undefined) {
-      chat.setServerContext(meta.guildName, meta.channelName);
-    }
-    return chat;
-  }
-  return new RakutenAIChat(await (await User.create()).createThread());
-};
-
-/** 新規エントリを作成する。RakutenAIの場合はシステムプロンプトを返す */
-const newEntry = async (
-  provider: ProviderName,
-  m: OmitPartialGroupDMChannel<Message<boolean>>,
-): Promise<{ entry: ChatEntry, rep: string }> => {
-  const rep = await buildSystemPrompt(m.guild, provider);
-  const t = await createChatSession(provider, {
-    guildName: m.guild?.name,
-    channelName: m.channel.isDMBased() ? undefined : m.channel.name,
-  });
-  t.setSystemPrompt?.(rep);
-  return {
-    entry: { t, q: Promise.resolve(), lastIds: [], provider },
-    rep: t.setSystemPrompt == null ? rep : '',
-  };
-};
-
-const chatStore = new Map<string, ChatEntry>();
-
-let aiWaitingJobs = 0;
-let aiProcessingJobs = 0;
-
-const sendMessage = async (text: string, m: OmitPartialGroupDMChannel<Message>, first: boolean): Promise<Message[]> => {
-  const parts = splitLongString(suppressEmbeds(numberMessageLinks(text.replace(/^####+ /gm, '### '))), 1500);
-
-  const sentMessages: Message[] = [];
-
-  for(const part of parts) {
-    if(first) {
-      sentMessages.push(await m.reply(part));
-      first = false;
-    } else {
-      sentMessages.push(await m.channel.send(part));
-    }
-  }
-
-  return sentMessages;
-};
+type Incoming = OmitPartialGroupDMChannel<Message<boolean>>;
 
 const BAN_LIST: Snowflake[] = [
   '780271314086526986', // たまね, なんか前abuseしてたので
@@ -170,267 +29,68 @@ const BAN_LIST: Snowflake[] = [
   '665828120330240001', // noname, abuseされたので
 ];
 
-const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
-  if (
-    !m.author.bot
-    && (m.mentions.users.has(DISCORD_USER_ID) || m.mentions.users.has(FLUXER_USER_ID) || /mizuki|瑞稀/i.test(m.content))
-    && (m.channel instanceof TextChannel || m.channel instanceof ThreadChannel)
-    && m.guild !== null
-    && !BAN_LIST.includes(m.author.id)
-  ) {
-    // セッションは「チャンネル x ユーザー」単位。Fluxer同期チャンネルはDiscord側のIDに正規化する。
-    const channelKey = whMapFluxer[m.channelId] ? whMapFluxer[m.channelId].targetChannelID : m.channelId;
-    const contextKey = `${channelKey}:${m.author.id}`;
+/** 反応するメッセージか: 人の発言で、瑞稀へのメンションか名前を含み、サーバーのテキストチャンネルかスレッド */
+const isForMizuki = (m: Incoming): boolean =>
+  !m.author.bot
+  && (m.mentions.users.has(DISCORD_USER_ID) || m.mentions.users.has(FLUXER_USER_ID) || /mizuki|瑞稀/i.test(m.content))
+  && (m.channel instanceof TextChannel || m.channel instanceof ThreadChannel)
+  && m.guild !== null
+  && !BAN_LIST.includes(m.author.id);
 
-    if (m.content === `<@${DISCORD_USER_ID}> clear` || m.content === `<@${FLUXER_USER_ID}> clear`) {
-      chatStore.delete(contextKey);
-      await m.reply('chat context destroyed.');
-      return;
-    }
-    if (m.content === `<@${DISCORD_USER_ID}> chatlist` || m.content === `<@${FLUXER_USER_ID}> chatlist`) {
-      await m.reply(`job queue: \`{ waiting: ${aiWaitingJobs}, processing : ${aiProcessingJobs} }\`\ncontext list:\n\`\`\`json\n${JSON.stringify(Array.from(chatStore.entries()).map(([k, v]) => [k, v.provider, v.t.label]), null, 2)}\n\`\`\``);
-      return;
-    }
+/** 失敗をユーザーに知らせる。知らせられなくてもログには残す */
+const reportError = async (m: Incoming, e: unknown): Promise<void> => {
+  error(m.id, ': An error occurred during processing\n', e);
+  await m.reply(`ERROR:\n\`\`\`\n${e}\n\`\`\``).catch(sendError => error(m.id, ': failed to report the error\n', sendError));
+};
 
-    // aimodel [provider]: 呼び出したユーザーのAIバックエンドを表示/切り替える (=aimodel でも可)
-    const modelMatch = m.content.match(`^<@(${DISCORD_USER_ID}|${FLUXER_USER_ID})> =?aimodel(\\s+(\\S+))?$`);
-    if (modelMatch) {
-      const p = modelMatch[3];
-      if (p === undefined) {
-        const current = getUserProvider(m.author.id) ?? defaultProvider();
-        await m.reply(`your AI model: \`${current}\`\navailable: ${PROVIDERS.map(x => `\`${x}\``).join(', ')}\nusage: \`@bot aimodel <provider>\``);
-        return;
-      }
-      if (!isProviderName(p)) {
-        await m.reply(`unknown provider: \`${p}\`\navailable: ${PROVIDERS.map(x => `\`${x}\``).join(', ')}`);
-        return;
-      }
-      try {
-        await setUserProvider(m.author.id, p); // 永続化
-        chatStore.delete(contextKey);          // 履歴はリセットして新モデルで開始
-        await m.reply(`AI model switched to \`${p}\`. chat context was reset.`);
-      } catch (e) {
-        await m.reply(`failed to switch: ${e}`);
-      }
-      return;
-    }
+/** メッセージ 1 件を処理する (messageCreate のハンドラ) */
+export const handleMessage = async (m: Incoming): Promise<void> => {
+  if (!isForMizuki(m)) return;
 
-    let rep: string = '';
-    let entry = chatStore.get(contextKey);
-    if (entry === undefined) {
-      // ユーザー単位の設定 > env (AI_PROVIDER) の既定
-      ({ entry, rep } = await newEntry(getUserProvider(m.author.id) ?? defaultProvider(), m));
-      chatStore.set(contextKey, entry);
-    }
+  const key = conversationKey(m);
+  if (await runCommand(m, key)) return;
 
-    const { t: chat } = entry;
-
-    const previousTask = entry.q;
-    let resolveNext: () => void = () => error(m.id, 'Execute off-queue');
-    entry.q = new Promise((resolve) => {
-      resolveNext = resolve;
+  try {
+    // ユーザー単位の設定 > 既定のプロバイダ
+    const conversation = await conversationFor(key, () => getUserProvider(m.author.id) ?? defaultProvider(), {
+      guildName: m.guild?.name,
+      channelName: m.channel.isDMBased() ? undefined : m.channel.name,
     });
 
-    try {
-      ++aiWaitingJobs;
-      await previousTask;
-      --aiWaitingJobs;
-      ++aiProcessingJobs;
-      info(m.id, ': start');
-
-      m.channel.sendTyping();
-
-      // ★ 最後に自分が投稿したメッセージID（存在すれば after に指定）
-      const lastBotMsgId = entry.lastIds.length > 0
-        ? entry.lastIds[entry.lastIds.length - 1]  // 一番最後に送信したID
-        : undefined;
-
-      // 直近のメッセージを取得（自分が最後に投稿したIDより後だけ）
-      const recentMessages = await m.channel.messages.fetch({ limit: 35, before: m.id });
-
-      const sorted = [...recentMessages.values()]
-        .filter(msg => !lastBotMsgId || BigInt(msg.id) > BigInt(lastBotMsgId))
-        .sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-
-      const replied = await fetchRepliedMessages(m);
-      const contextBlock = buildContextBlock(m, sorted, entry.lastIds, rep.length, replied);
-
-      // 覚えていること (ChatGPT の user memory と同じく、検索せず毎ターン常駐させる)
-      let memoryBlock = '';
+    await inTurn(conversation, async () => {
+      // 失敗の報告まで順番の中で済ませる (次の依頼の文脈に、この報告が入るように)
       try {
-        memoryBlock = recall({
-          memory: await loadMemory(m.guild.id),
-          userId: m.author.id,
-          text: [m.content, ...replied.map(r => r.content)].join('\n'),
-        }).text;
-      } catch (e) {
-        // 記憶が読めなくても会話は止めない
-        error('memory recall failed:', e);
-      }
+        info(m.id, ': start');
+        showTyping(m);
 
-      const attachmentFiles = await Promise.all(withSnapshots(m).flatMap(s => [...s.attachments.values()]).map(async f => {
-        log('file:', f.url, f.name);
-        const file = await createFileFromUrl(f.proxyURL, f.name);
-        return chat.uploadFile({ file, isImage: file.type.startsWith('image/') })
-      }));
+        const contents = await buildInput(m, conversation);
+        conversation.preamble = '';
 
-      // embed の画像 (リンクのプレビューなど) と返信先の添付ファイル。取れなかったものは飛ばす
-      const extraSources = [
-        ...[m, ...replied].flatMap(msg => embedImageUrls(withSnapshots(msg).flatMap(s => s.embeds))
-          .map(url => ({ url, name: getFileName(url) || 'image', imageOnly: true }))),
-        ...replied.flatMap(msg => withSnapshots(msg).flatMap(s => [...s.attachments.values()]))
-          .map(a => ({ url: a.proxyURL, name: a.name, imageOnly: false })),
-      ];
-      const extraFiles = await Promise.all(extraSources.map(async ({ url, name, imageOnly }) => {
-        try {
-          log('file:', url, name);
-          const file = await createFileFromUrl(url, name);
-          const isImage = file.type.startsWith('image/');
-          if (imageOnly && !isImage) return undefined;
-          return await chat.uploadFile({ file, isImage });
-        } catch (e) {
-          error('failed to load a file:', url, e);
-          return undefined;
-        }
-      }));
-      const files = [...attachmentFiles, ...extraFiles.filter(f => f !== undefined)];
-
-      const input = rep + memoryBlock + (memoryBlock === '' ? '' : '\n') + contextBlock;
-
-      log(m.id, `[${chat.label}]`, input);
-
-      // エージェントループは共通実装 (src/ai/agent.ts)。ここは Discord への出し方だけを持つ
-      let pending = '';
-      let first = true;
-      let last: Message | undefined;
-      const sentMessageIds: Snowflake[] = [];
-      let toolLogMsg: Message | undefined;
-
-      const flushText = async (): Promise<void> => {
-        if (isEffectivelyEmpty(pending)) return;
-        const msgs = await sendMessage(pending, m, first);
-        sentMessageIds.push(...msgs.map(msg => msg.id));
-        pending = '';
-        first = false;
-      };
-
-      const result = await runAgent(
-        chat,
-        [
-          { type: 'text', text: input },
-          ...(files.map(f => ({ type: 'file', file: f } as const))),
-        ],
-        { msg: m },
-        {
+        const reply = new Reply(m);
+        const result = await runAgent(conversation.chat, contents, { msg: m }, {
           tickEvery: 7,
-          onTick: () => { m.channel.sendTyping(); },
-          onEvent: async (gen) => {
-            switch (gen.type) {
-              case 'reasoning-start':
-                log('start reasoning...');
-                break;
-
-              case 'reasoning-delta':
-                log('reasoning:', gen.text);
-                break;
-
-              case 'text-delta':
-                log('gen:', gen.text);
-                pending += gen.text;
-                break;
-
-              case 'image-thumbnail':
-              case 'image':
-                log('image:', gen.url);
-                m.channel.sendTyping();
-
-                await flushText();
-
-                if (last) await last.edit({ content: gen.url });
-                else {
-                  const msgs = await sendMessage(gen.url, m, first);
-                  last = msgs[0];
-                  sentMessageIds.push(...msgs.map(msg => msg.id));
-                }
-
-                if (gen.type === 'image') last = void 0;
-                break;
-
-              case 'tool-call':
-                log('function call:');
-                m.channel.sendTyping();
-                break;
-
-              case 'tool-call-detail': {
-                log('fc:', gen);
-                const toolText = `-# ${gen.data.description !== '' ? `${gen.data.description} ` : ''}(\`${gen.data.name}\`)...`
-                if (!toolLogMsg)
-                  try {
-                    toolLogMsg = await m.channel.send(toolText);
-                  } catch (e) {
-                    error('error:', e);
-                  }
-                else
-                  toolLogMsg.edit(toolText);
-                break;
-              }
-
-              case 'tool-result':
-                log('tool result:', gen.data);
-                m.channel.sendTyping();
-                break;
-
-              case 'error':
-                pending += `ERROR:\n\`\`\`json\n${JSON.stringify(gen, null, 2)}\n\`\`\`\n`;
-                chatStore.delete(contextKey);
-                break;
-
-              case 'usage':
-                log('usage:', gen.usage);
-                break;
-
-              default:
-                log(m.id, 'gen :', gen);
-                break;
-            }
+          onTick: () => showTyping(m),
+          onEvent: event => {
+            // モデルからエラーが返った会話は続けられないので、その場で破棄する (次の依頼で作り直す)
+            if (event.type === 'error') dropConversation(key, conversation);
+            return reply.onEvent(event);
           },
-        },
-      );
+        });
 
-      let text = pending.trim();
-      const usage = result.usage;
-      text += `\n-# model: ${chat.label}${result.tools.size > 0 ? ` (${Array.from(result.tools, ([k, v]) => `\`${k}\`: ${v}`).join(', ')})` : ""}${usage !== undefined ? ` (tokens: ${formatUsage(usage)})` : ''}`;
-      if (toolLogMsg) toolLogMsg.delete();
-      const finalMsgs = await sendMessage(text, m, first);
-      sentMessageIds.push(...finalMsgs.map(msg => msg.id));
-
-      // 今回のメッセージIDを保存
-      entry.lastIds = sentMessageIds;
-
-    } catch (e) {
-      error(m.id, ': An error occurred during processing\n', e);
-      await m.reply(`ERROR:\n\`\`\`\n${e}\n\`\`\``);
-    } finally {
-      --aiProcessingJobs;
-      resolveNext();
-    }
+        await reply.finish(conversation.chat.label, result);
+        conversation.lastIds = reply.sentIds;
+      } catch (e) {
+        await reportError(m, e);
+      }
+    });
+  } catch (e) {
+    await reportError(m, e);
   }
 };
 
-export const getAIStatus = (): { waiting: number, processing: number, sessions: Array<{ key: string, provider: string, label: string }> } => ({
-  waiting: aiWaitingJobs,
-  processing: aiProcessingJobs,
-  sessions: Array.from(chatStore.entries()).map(([k, v]) => ({ key: k, provider: v.provider, label: v.t.label })),
-});
-
-export const setupAI = async (): Promise<void> => {
-  discord.on('messageCreate', aiHandler);
-  fluxer.on('messageCreate', aiHandler);
+export const setupAI = (): void => {
+  discord.on('messageCreate', handleMessage);
+  fluxer.on('messageCreate', handleMessage);
   void loadPrefs();
-  try {
-    await connectAllMcp();
-    refreshMcpTools();
-  } catch (e) {
-    error('mcp setup failed:', e);
-  }
+  void connectAllMcp().catch(e => error('mcp setup failed:', e));
 };

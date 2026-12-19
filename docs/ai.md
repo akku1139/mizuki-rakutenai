@@ -1,18 +1,42 @@
 # AI アシスタント
 
-コードは `src/ai/` にあります。
+コードは `src/ai/` にあります (MCP は `src/mcp/`、記憶は `src/memory/`)。
 
 | ファイル | 役割 |
 |---|---|
-| `mod.ts` | メンションの受け付け、コマンド処理、会話の管理、返信の送信 |
+| `mod.ts` | 入口。反応する条件を見て、下の部品をつなぐ |
+| `commands.ts` | メンションで呼ぶコマンド (`clear` / `chatlist` / `aimodel`) |
+| `sessions.ts` | 会話の保管 (チャンネル × ユーザー) と、同じ会話への依頼の直列化 |
+| `input.ts` | 1 回の依頼でモデルに渡す入力 (文脈・記憶・添付ファイル) の組み立て |
+| `reply.ts` | モデルの出力を Discord / Fluxer の投稿にする (分割、ツールの進捗、フッター) |
+| `agent.ts` | エージェントループの共通部分 (Discord の応答とバックグラウンドジョブで共用) |
+| `providers.ts` | プロバイダの選択と、会話セッションの作成 |
+| `rakuten.ts` | RakutenAI のアダプタ |
+| `openai/session.ts` | OpenAI 互換 API のアダプタ (会話の進め方、ツール呼び出しのループ) |
+| `openai/transcript.ts` | 会話の履歴と、その不変条件 (巻き戻し、ツール呼び出しと結果の対応) |
+| `openai/tool-run.ts` | モデルが呼んだツールを 1 つ実行して、結果を履歴に積む |
+| `openai/events.ts`、`openai/config.ts` | エラーとトークン数のイベント、接続先の設定の型 |
+| `openai/wire.ts` | プロバイダごとの癖を吸収する層 (送る直前の正規化、思考過程のフィールド、添付の変換) |
+| `openai/stream.ts` | ストリームを読んで 1 回分の応答に組み立てる |
+| `openai/compact/mod.ts` | 履歴を予算に収める処理 (削る → 要約 → 破棄の順番) |
+| `openai/compact/budget.ts` | 予算 (コンテキストウィンドウの 75%) の決め方 |
+| `openai/compact/prune.ts`、`cuts.ts` | 古いツール出力を削る処理、履歴を切る位置 |
+| `openai/compact/tokens.ts` | トークンの推定と、切ってよい位置 |
+| `openai/compact/prompt.ts`、`summarize.ts` | 要約の指示の文面と、要約のリクエスト |
+| `openai/model-meta.ts`、`openai/model-db.ts` | モデルカタログ (プロバイダの `/models` と models.dev) からコンテキストウィンドウを引く |
+| `openai/retry.ts` | 失敗したリクエストの再試行 |
+| `tools/mod.ts` | ツールの登録、OpenAI 形式への変換、実行 |
+| `tools/messages.ts` | `fetch_message` / `fetch_messages_history` |
+| `tools/search/mod.ts` | `search_messages` (下の部品を順番に呼ぶ) |
+| `tools/search/parse.ts`、`filters.ts`、`tokens.ts`、`when.ts`、`describe.ts`、`types.ts` | 検索クエリの解釈 |
+| `tools/search/targets.ts`、`authors.ts`、`api.ts`、`result.ts` | 探すチャンネル、`from:` の解決、検索 API、結果の形 |
+| `tools/web.ts` | `wikipedia_search` / `wikipedia_read` / `read_web` / `search_web` |
+| `tools/mcp.ts` | MCP のツールをモデルに見せる (`search_tools` / `run_tool`) |
+| `tools/discord.ts`、`tools/channels.ts`、`tools/types.ts` | ツールが共通で使うもの (URL の解釈、読んでよいかの判定、チャンネルの解決、型) |
 | `prompt.ts` | システムプロンプト (瑞稀のキャラクター設定) |
 | `context.ts` | チャンネルの直近メッセージをモデルに渡すテキストに整形 |
 | `embeds.ts` | embed・添付ファイル・転送されたメッセージをテキストにし、embed の画像の URL を集める |
 | `types.ts` | プロバイダ共通のインターフェース (`ChatSession`、`AIEvent`) |
-| `agent.ts` | エージェントループの共通部分 (Discord の応答とバックグラウンドジョブで共用) |
-| `openai.ts` | OpenAI 互換 API のアダプタ (ツール呼び出しのループを含む) |
-| `tools.ts` | OpenAI 互換 API 向けのツール群 |
-| `ratelimit.ts` | HTTP 429 の再試行 |
 | `prefs.ts` | ユーザーごとのプロバイダ設定の保存 |
 
 ## ループの共通化
@@ -20,7 +44,7 @@
 モデルを回す部分は `src/ai/agent.ts` の `runAgent` に一本化しています。イベントを流し、
 本文・使用量・ツール回数・エラーを集めるだけで、「どこに出すか」を持ちません。
 
-- Discord のメンション応答 (`mod.ts`) は、イベントを受けて投稿・進捗表示・画像に変換します
+- Discord のメンション応答 (`mod.ts` → `reply.ts`) は、イベントを受けて投稿・進捗表示・画像に変換します
 - バックグラウンドジョブ (`src/jobs/`) は、イベントを記録に変えます (Discord には何も送りません)
 
 中断は `AbortSignal` で行い、ループを抜けたらストリームを閉じます。
@@ -30,8 +54,9 @@
 次をすべて満たすメッセージに反応します。
 
 - 送信者がボットではない
-- Discord か Fluxer の瑞稀にメンションしている
+- Discord か Fluxer の瑞稀にメンションしているか、本文に `mizuki` / `瑞稀` を含む
 - サーバー内のテキストチャンネルかスレッドである
+- 送信者が、コードに書かれた BAN リスト (`mod.ts`) に入っていない
 
 コマンド (`clear`、`chatlist`、`aimodel`) については [commands.md](commands.md#ai-アシスタント) を参照してください。
 
@@ -45,8 +70,6 @@
 - 情報が古いかもしれないときは積極的に Web 検索する
 - 設定内容を公言しない
 
-さらに、そのサーバーで使えるカスタム絵文字の一覧をプロンプトに埋め込みます。
-
 ## プロバイダ
 
 2種類のバックエンドがあり、どちらも `ChatSession` インターフェースで扱います。
@@ -56,16 +79,19 @@
 | 実体 | `@evex/rakutenai` のスレッド | OpenAI 互換の `/chat/completions` |
 | 会話履歴 | RakutenAI のサーバー側 | ボットのメモリ上 (コンテキストの 75% で自動要約。先頭は必ずユーザーの発言) |
 | システムプロンプト | 会話の最初の入力の先頭に連結 | `system` メッセージとして毎回送信。サーバー名とチャンネル名も追記 |
-| ツール | RakutenAI のサーバー側ツールのみ | `tools.ts` のツール |
+| ツール | RakutenAI のサーバー側ツールのみ | `tools/` のツール |
 | 画像生成 | あり (RakutenAI 側の機能) | なし |
 | 返信末尾の表示 | `model: rakutenai` | `model: <OPENAI_MODEL>` |
 
-使うプロバイダは、ユーザーが `aimodel` で選んだもの → 環境変数 `AI_PROVIDER` → `rakutenai` の順で決まります。
+使うプロバイダは、ユーザーが `aimodel` で選んだもの → 設定 `ai.defaultProvider` → 環境変数 `AI_PROVIDER` → `rakutenai` の順で決まります。
+
+RakutenAI の SDK だけが返すイベント (進捗の文言、注釈など) は、アダプタ (`rakuten.ts`) が
+`provider-event` にまとめます。ログに出すだけで、返信には使いません。
 
 ## 思考過程 (reasoning、openai のみ)
 
 推論モデルが返す思考過程は、`reasoning-start` → `reasoning-delta` のイベントとして扱い、
-標準出力に流します (`mod.ts` のログ)。返信本文には混ぜませんが、一部のプロバイダ (DeepSeek 系など) は
+標準出力に流します (`reply.ts` のログ)。返信本文には混ぜませんが、一部のプロバイダ (DeepSeek 系など) は
 過去の assistant メッセージの思考過程 (`reasoning_content` / `reasoning`) の再送を要求するため、
 会話履歴の assistant メッセージには思考過程を保持して再送します。
 
@@ -91,11 +117,12 @@ OpenAI 公式のスキーマには無いフィールドなので、互換サー�
 - 同期している Fluxer チャンネルは、同期先の Discord チャンネルの ID で扱います。
   そのため、Discord と Fluxer のどちらから話しかけても同じ会話が続きます。
 - 同じ会話への依頼は1件ずつ順番に処理します (Promise チェーン)。別の会話は並行して処理されます。
+- 会話を作っている途中に同じ会話への依頼がもう1件来ても、会話は1つしか作りません。
 - モデルからエラーが返った場合、その会話は破棄されます。
 
 ## モデルに渡す文脈
 
-毎回の入力は `context.ts` で次のように組み立てます。
+毎回の入力は `input.ts` と `context.ts` で次のように組み立てます。
 
 1. `[System] あなたの前回のメッセージID: ...` (前回の返信がある場合)
 2. 返信先のメッセージ (返信でメンションした場合)。返信先の前後10件のうち、返信先と同じ人の投稿を古い順に並べる。
@@ -145,7 +172,8 @@ OpenAI 公式のスキーマには無いフィールドなので、互換サー�
   収まらないコードは ` ```lang ` を付け直して分割します (シンタックスハイライトは保たれます)
 - 末尾に `-# model: <ラベル> (ツール名: 回数, ...)` を付けます
 - ツールを呼び出すたびに `-# <説明> (<ツール名>)...` と進捗を投稿します
-- RakutenAI が画像を生成した場合は、サムネイルの URL を投稿してから最終版の URL に編集します
+- RakutenAI が画像を生成した場合は、サムネイルの URL を投稿してから最終版の URL に編集します。
+  画像の URL は、本文と違って `<...>` で囲まずに送ります (囲むと画像が表示されないため)
 
 ## 記憶 (memory、openai のみ)
 
@@ -161,7 +189,7 @@ ChatGPT の memory と同じ方式です。**保存した事実を毎ターン�
 
 | action | 内容 |
 |---|---|
-| `remember` | 事実を保存する。`scope: user` (既定、話し相手について) / `scope: guild` (サーバー全体)。`tags` は想起に使う名前・別名。根拠としてメッセージ URL を自動で残す |
+| `remember` | 事実を保存する。`scope: user` (既定、話し相手について) / `scope: guild` (サーバー全体)。`tags` は想起に使う名前・別名。根拠としてメッセージ URL を自動で残す。話し相手の居ない場面 (バックグラウンドジョブ) で対象 (`subject`) も無ければ、サーバー全体の事実として保存する |
 | `forget` | id か本文の一部で消す |
 | `search` | 語で探す (古い事実を確認したいとき) |
 
@@ -233,7 +261,7 @@ pages はサーバーごとの Notion データベースに置き、bot は起�
 ## 会話履歴の auto-compact
 
 履歴は件数ではなく**トークン数**で管理します。コンテキストウィンドウの 75% を使ったら
-(`src/ai/compact.ts`、teapot の compact の移植)、毎リクエストの前に次のように圧縮します。
+(`src/ai/openai/compact/`、teapot の compact の移植)、毎リクエストの前に次のように圧縮します。
 
 1. **古いツール出力を削る** — 直近 (予算と同じだけのトークン) より前の `tool` メッセージのうち、
    3,000 文字を超えるものを頭 400 文字 + `…[pruned N bytes of <ツール名> output]` に置き換える。
@@ -256,7 +284,7 @@ pages はサーバーごとの Notion データベースに置き、bot は起�
 - ツールを大量に呼ぶターンは 1 回で窓を食い潰すので、判断はターンの開始時ではなく
   **リクエストのたび**に行います。
 
-コンテキストウィンドウは次の順で決めます (`src/ai/model-meta.ts`、teapot の移植)。
+コンテキストウィンドウは次の順で決めます (`src/ai/openai/model-meta.ts` と `model-db.ts`、teapot の移植)。
 
 1. 設定 `ai.contextWindowTokens` / `ai.openaiProfiles.<名前>.contextWindowTokens`
 2. **モデルカタログ** — プロバイダの `GET /models` の `context_length`、無ければ
@@ -278,8 +306,13 @@ API が 400 を返してそのセッションは捨てられます** (小さい�
 
 ## ツール (openai のみ)
 
-`tools.ts` は akku1139/evex-quotes の `src/aitools` を移植したものです。
+`tools/` は akku1139/evex-quotes の `src/aitools` を移植したものです。
 各ツールには `$explain` (何をするかの説明) という引数が自動で追加され、進捗表示に使われます。
+
+ツールには、動いている場面 (`ToolContext`) が渡ります。Discord での応答では話しかけてきた
+メッセージがあり、バックグラウンドジョブには無いので、メッセージを前提にするツール
+(`fetch_message` / `fetch_messages_history` / `search_messages`) はジョブからは使えません。
+`memory` は、対象のサーバーが分かればジョブからも使えます。
 
 | ツール | 内容 | 有効になる条件 |
 |---|---|---|
@@ -299,7 +332,9 @@ API が 400 を返してそのセッションは捨てられます** (小さい�
 ## MCP ツール
 
 `data/config.json` の `mcpServers` でつないだ MCP サーバーのツールを、モデルから使えるようにします
-(`src/ai/mcp.ts` / `src/ai/mcp-registry.ts`)。実装は teapot のクライアントの移植です。
+(接続は `src/mcp/client.ts`、結果の読み方は `result.ts`、接続管理は `registry.ts`、OAuth は `authorize.ts` / `oauth.ts`、
+モデルへの見せ方は `src/ai/tools/mcp.ts`)。
+実装は teapot のクライアントの移植です。
 
 - ツールが 20 個以下なら、そのまま `mcp__<サーバー名>__<ツール名>` として並べます
 - それを超えると、`search_tools` (キーワード検索) と `run_tool` (tool_id を指定して実行) の 2 つに畳みます。
@@ -314,6 +349,8 @@ API が 400 を返してそのセッションは捨てられます** (小さい�
   `get_file_contents` のようなサーバーが返す**ファイルの中身がまるごと捨てられ**、
   モデルには `[resource content omitted]` しか届きません
 - 失敗したツールは `ok=false` として、エラー本文を `{ error }` で返します
+- つながっていないサーバーのツールが呼ばれたら、**そのサーバーだけ**つなぎ直します。
+  つなぎ直すときは前の接続を閉じます
 
 ## メッセージ検索 (`search_messages`)
 
@@ -348,6 +385,12 @@ Discord の検索 API (`GET /guilds/{id}/messages/search`) だけを使います
 日本語の長い文 (`techfishの不祥事について教えて`) は、助詞・依頼表現で割ってから `content` に渡します
 (そのまま渡すと API は 0 件を返します)。
 
+`from:` の名前に当たるメンバーが見つからないと、その条件は外して検索します。全員の発言が混ざるので、
+外した名前を結果の `unknownAuthors` に入れてモデルに伝えます。
+
+ブラックリストは、`channels: "all"` のときは親 (カテゴリや親チャンネル) の登録まで見て外します。
+現在のチャンネルや `in:` で名指ししたチャンネルは、そのチャンネル自身が登録されているときだけ外します。
+
 結果には `channels: [{ id, name }]` を返すので、続けて `fetch_messages_history` を呼ぶときにそのまま
 ID を渡せます。見つからないチャンネルは `近い候補: #…` を返します。
 
@@ -362,59 +405,9 @@ ID を渡せます。見つからないチャンネルは `近い候補: #…` �
 `offset` は Discord の検索結果に対する生の位置です。`OR` と併用したときは、語ごとに検索して
 まとめる都合で件数がずれることがあります。
 
-## MCP ツール
-
-`data/config.json` の `mcpServers` でつないだ MCP サーバーのツールを、モデルから使えるようにします
-(`src/ai/mcp.ts` / `src/ai/mcp-registry.ts`)。実装は teapot のクライアントの移植です。
-
-- ツールが 20 個以下なら、そのまま `mcp__<サーバー名>__<ツール名>` として並べます
-- それを超えると、`search_tools` (キーワード検索) と `run_tool` (tool_id を指定して実行) の 2 つに畳みます。
-  `search_tools` は既定で引数のスキーマを返しません (トークンを使うため)。必要なら `include_schema: true`
-- ツール定義は**リクエストのたびに引き直します** (`ToolSpec.definitions` は関数でもよい)。
-  MCP サーバーは再接続でツールが増減するので、セッション生成時の一覧を固定すると、
-  接続が切れた瞬間に作られたセッションが以後ずっと MCP ツール無しになります
-  (エラーでセッションが作り直された直後がこれに当たりました)
-- ツールの結果は **text だけではありません**。`resource` (埋め込みリソース)・`resource_link`・
-  `image`・`audio`・`structuredContent` をすべてテキストにします。`resource` が `text` を持たず
-  `uri` だけなら `resources/read` で取りに行きます。ここを text だけにすると、GitHub MCP の
-  `get_file_contents` のようなサーバーが返す**ファイルの中身がまるごと捨てられ**、
-  モデルには `[resource content omitted]` しか届きません
-- 失敗したツールは `ok=false` として、エラー本文を `{ error }` で返します
-
-## メッセージ検索 (`search_messages`)
-
-Discord の検索 API (`GET /guilds/{id}/messages/search`) を使います。**bot からも使えます**が、
-`READ_MESSAGE_HISTORY` 権限と `MESSAGE_CONTENT` privileged intent が要ります。
-索引がまだ無いサーバーでは `202` と `retry_after` が返るので、少し待って 1 回だけやり直します。
-
-使えないとき (権限不足、Fluxer、索引が用意できない) は**エラーを返します**。チャンネルを遡る
-自前のフォールバックは持ちません (最新しか見ていないのに「全チャンネルを読んだ」と誤解させるため)。
-エラーには `READ_MESSAGE_HISTORY` と `MESSAGE_CONTENT` intent の確認を促すヒントを付けます。
-
-検索語は Discord の書き方 + 少し足したものです。
-
-| 書き方 | 内容 |
-|---|---|
-| `語` `"フレーズ"` | すべて含む (AND)。`""` は空白込み |
-| `語 OR 語` | どちらか |
-| `-語` | 含まない |
-| `from:名前/ID` | 投稿者。名前はメンバーから引く (キャッシュに無ければ問い合わせ) |
-| `in:#チャンネル` / `in:ID` / `in:URL` | 対象チャンネル。`channels: "all"` でサーバー全体 (最大12チャンネル) |
-| `mentions:ユーザーID` / `mentions:ロールID` | メンション先 |
-| `has:image` `has:file` `has:link` `has:embed` `has:sticker` `has:poll` `has:video` `has:sound` | 添付・埋め込みの種類 |
-| `before:2026-10-01` `after:7d` `during:week` `on:2026-10` | 期間。絶対 (日付・月・年) と相対 (`24h` `7d` `2w`) |
-| `is:pinned` / `pinned:true` | ピン留め |
-| `len:>100` `len:<50` | 本文の長さ |
-| `regex:/…/i` | 正規表現 |
-| `sort:old` | 古い順 (既定は新しい順) |
-
-Discord 側が解釈できる条件 (`content` / `channel_id` / `author_id` / `mentions` / `has` / `pinned` /
-`min_id` / `max_id` / `sort`) は API に渡し、`regex`・`len`・`-語`・`OR` のような API が知らない条件は
-返ってきたメッセージに対してかけます。解釈できなかった演算子は `ignoredOperators` として結果に添えます。
-
 ## 失敗したときの再試行 (openai のみ)
 
-`src/ai/ratelimit.ts` の `fetchWithRetry` に一本化しています。SDK 側の再試行は
+`src/ai/openai/retry.ts` の `fetchWithRetry` に一本化しています。SDK 側の再試行は
 `maxRetries: 0` で止めてあり、二重に再送しません。
 
 | 種類 | 扱い |
@@ -430,7 +423,9 @@ Discord 側が解釈できる条件 (`content` / `channel_id` / `author_id` / `m
 
 ### 400 を減らすための正規化
 
-送信前に `#sanitize` でメッセージを均しています。
+送信前に `openai/wire.ts` の `toWire` でメッセージを均しています。会話の履歴は癖の無い形で持ち、
+プロバイダごとの癖はここで吸収します (新しい癖に当たったら、会話のループではなくここに足します)。
+要約のリクエストも同じ正規化を通します。
 
 - `content: null` の assistant は **content ごと省く**(ツール呼び出しのときだけ null を許さない
   プロバイダがあり、400 "could not be rendered into a prompt" になる)

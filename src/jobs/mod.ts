@@ -7,67 +7,22 @@
 ///
 /// ジョブは 1 本ずつ順番に走らせる (同時に走るとモデルの枠と記憶の書き込みがぶつかる)。
 /// 実行中のジョブは中断でき、`AbortSignal` でループを抜けてストリームを閉じる。
+///
+/// ここはジョブの待ち行列 (発行・順番・中断・一覧)。1 本の実行は run.ts、ジョブの形は types.ts。
 
-import { config, get } from '../config.ts';
-import { error, log, warn } from '../log.ts';
-import { discord, fluxer } from '../clients.ts';
-import { runAgent } from '../ai/agent.ts';
-import { createChatSession } from '../ai/mod.ts';
-import { buildSystemPrompt } from '../ai/prompt.ts';
 import { isProviderName, type ProviderName } from '../ai/types.ts';
-import { describeMessage } from '../ai/embeds.ts';
-
-export type JobType = 'agent' | 'index';
-export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
-
-export interface JobEvent {
-  at: number;
-  kind: 'log' | 'tool' | 'error' | 'text';
-  text: string;
-}
-
-export interface Job {
-  id: string;
-  type: JobType;
-  status: JobStatus;
-  /** 実行する内容 (agent: 指示文、index: 対象チャンネルの直近 N 件を読む) */
-  prompt?: string;
-  channelId?: string;
-  guildId?: string;
-  provider?: ProviderName;
-  /** index で読む件数 */
-  limit?: number;
-  createdAt: number;
-  startedAt?: number;
-  finishedAt?: number;
-  result?: string;
-  error?: string;
-  usage?: { inputTokens: number, outputTokens: number, cachedInputTokens?: number };
-  tools?: Record<string, number>;
-  events: JobEvent[];
-}
-
-export interface JobRequest {
-  type?: string;
-  prompt?: string;
-  channelId?: string;
-  guildId?: string;
-  provider?: string;
-  limit?: number;
-}
+import { settings } from '../config.ts';
+import { error, log, warn } from '../log.ts';
+import { runJob } from './run.ts';
+import { event, type Job, type JobOutcome, type JobRequest, type JobType } from './types.ts';
 
 /** 保持するジョブの数 (古いものから消える) */
 const MAX_JOBS = 100;
-/** 1 ジョブが持つイベントの数 (これ以上は捨てる) */
-const MAX_EVENTS = 300;
-/** 結果として残す本文の長さ */
-const MAX_RESULT_CHARS = 20_000;
-/** 既定で読む件数 (index) */
-const DEFAULT_INDEX_LIMIT = 100;
 
 const jobs: Job[] = [];
 let counter = 0;
-let running: { job: Job, controller: AbortController } | undefined;
+/** 実行中のジョブを中断するためのコントローラ (ジョブの id ごと) */
+const controllers = new Map<string, AbortController>();
 const queue: Job[] = [];
 /** 実行中・待機中が無くなったら解決する待ち行列 (終了処理とテスト用) */
 const idleWaiters: Array<() => void> = [];
@@ -81,113 +36,14 @@ const notifyIdle = (): void => {
 export const whenIdle = (): Promise<void> =>
   (runningCount() === 0 && queue.length === 0 ? Promise.resolve() : new Promise<void>(resolve => { idleWaiters.push(resolve); }));
 
-const concurrency = (): number => {
-  const n = Number(get(config, 'admin.jobConcurrency', 1));
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
-};
+const concurrency = (): number => settings.admin.jobConcurrency();
 
 const runningCount = (): number => jobs.filter(j => j.status === 'running').length;
-
-const event = (job: Job, kind: JobEvent['kind'], text: string): void => {
-  if (job.events.length >= MAX_EVENTS) return;
-  job.events.push({ at: Date.now(), kind, text: text.slice(0, 1_000) });
-};
 
 const asType = (value: unknown): JobType => (value === 'index' ? 'index' : 'agent');
 
 const asProvider = (value: unknown): ProviderName | undefined =>
   typeof value === 'string' && isProviderName(value) ? value : undefined;
-
-const defaultProvider = (): ProviderName => {
-  const v = get(config, 'ai.defaultProvider', process.env['AI_PROVIDER'] ?? 'rakutenai');
-  return isProviderName(String(v)) ? v : 'rakutenai';
-};
-
-/** チャンネルを Discord / Fluxer のどちらから引くか */
-const findChannel = async (channelId: string) => {
-  for (const client of [discord, fluxer]) {
-    try {
-      const channel = await client.channels.fetch(channelId);
-      if (channel !== null) return channel;
-    } catch { /* 見つからないのは想定内 */ }
-  }
-  return undefined;
-};
-
-/** チャンネルの直近のログを、aiHandler と同じ形の 1 行テキストにする */
-const channelLog = async (channelId: string, limit: number): Promise<{ text: string, name: string, guildName?: string } | undefined> => {
-  const channel = await findChannel(channelId);
-  if (channel === undefined || !channel.isTextBased() || !('messages' in channel)) return undefined;
-  const fetched = await channel.messages.fetch({ limit: Math.max(1, Math.min(limit, 200)) });
-  const lines = [...fetched.values()]
-    .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
-    .map(m => `[${m.id}] ${new Date(m.createdTimestamp).toLocaleString('ja-JP')} | ${m.author.bot ? '[BOT] ' : ''}${m.author.username} (${m.author.id}): ${describeMessage(m)}`);
-  const guild = 'guild' in channel ? channel.guild : undefined;
-  return {
-    text: lines.join('\n'),
-    name: 'name' in channel ? String(channel.name) : channelId,
-    ...(guild !== undefined ? { guildName: guild.name } : {}),
-  };
-};
-
-const indexPrompt = (channelName: string, text: string): string =>
-  `チャンネル #${channelName} の直近のログを読み、記憶に残すべき事実を memory ツールで保存してください。\n\n`
-  + `- 人物の性格・立場・好み・関係、決まったこと、用語や由来を、1 件 1 事実で保存する\n`
-  + `- 保存したら、何を保存したかを短く箇条書きで返す (保存しなかったものは書かない)\n`
-  + `- 挨拶・相槌・その場限りの雑談・推測・機微情報は保存しない\n\n`
-  + `## ログ (#${channelName})\n${text}`;
-
-interface JobOutcome {
-  text: string;
-  usage?: { inputTokens: number, outputTokens: number, cachedInputTokens?: number };
-  tools?: Record<string, number>;
-  aborted?: boolean;
-  error?: string;
-}
-
-/** 1 ジョブを実行する。Discord には何も送らない */
-const execute = async (job: Job, signal: AbortSignal): Promise<JobOutcome> => {
-  const provider = job.provider ?? defaultProvider();
-
-  // index は対象チャンネルのログを読んでから回す。agent は指示文だけでもよい
-  let channel: { text: string, name: string, guildName?: string } | undefined;
-  if (job.channelId !== undefined && job.channelId !== '') {
-    channel = await channelLog(job.channelId, job.limit ?? DEFAULT_INDEX_LIMIT);
-    if (channel === undefined && job.type === 'index') throw new Error(`チャンネル ${job.channelId} を読めません`);
-  }
-
-  const input = job.type === 'index'
-    ? indexPrompt(channel?.name ?? job.channelId ?? '', channel?.text ?? '')
-    : [job.prompt ?? '', channel !== undefined ? `\n\n## チャンネル #${channel.name} の直近のログ\n${channel.text}` : ''].join('');
-
-  if (input.trim() === '') throw new Error('prompt か channelId を指定してください');
-
-  const chat = await createChatSession(provider, {
-    ...(channel?.guildName !== undefined ? { guildName: channel.guildName } : {}),
-    ...(channel !== undefined ? { channelName: channel.name } : {}),
-  });
-  const systemPrompt = await buildSystemPrompt(undefined, provider);
-  chat.setSystemPrompt?.(systemPrompt);
-  // RakutenAI はシステムプロンプトを入力の先頭に連結する
-  const prefix = chat.setSystemPrompt == null ? systemPrompt : '';
-
-  event(job, 'log', `${provider} / ${chat.label} で開始`);
-  const result = await runAgent(chat, [{ type: 'text', text: prefix + input }], undefined, {
-    signal,
-    onEvent: (e) => {
-      if (e.type === 'tool-call-detail') event(job, 'tool', `${e.data.name}${e.data.description !== '' ? ` (${e.data.description})` : ''}`);
-      else if (e.type === 'error') event(job, 'error', `${e.code}: ${e.message}`);
-    },
-  });
-
-  return {
-    text: result.text.slice(0, MAX_RESULT_CHARS),
-    ...(result.usage !== undefined ? { usage: result.usage } : {}),
-    ...(result.tools.size > 0 ? { tools: Object.fromEntries(result.tools) } : {}),
-    ...(result.aborted ? { aborted: true } : {}),
-    ...(result.error !== undefined ? { error: result.error.message } : {}),
-  };
-};
 
 const finish = (job: Job, outcome: JobOutcome): void => {
   job.finishedAt = Date.now();
@@ -212,18 +68,18 @@ const pump = (): void => {
     job.status = 'running';
     job.startedAt = Date.now();
     const controller = new AbortController();
-    running = { job, controller };
+    controllers.set(job.id, controller);
     log(`job ${job.id}: start (${job.type}${job.channelId !== undefined ? `, channel ${job.channelId}` : ''})`);
 
     void (async () => {
       let outcome: JobOutcome;
       try {
-        outcome = await execute(job, controller.signal);
+        outcome = await runJob(job, controller.signal);
       } catch (e) {
         outcome = { text: '', error: e instanceof Error ? e.message : String(e) };
       }
       finish(job, outcome);
-      if (running?.job === job) running = undefined;
+      controllers.delete(job.id);
       if (job.status === 'error') error(`job ${job.id}: ${job.error}`);
       else log(`job ${job.id}: ${job.status}${job.usage !== undefined ? ` (${job.usage.inputTokens} in / ${job.usage.outputTokens} out)` : ''}`);
       pump();
@@ -268,12 +124,11 @@ export const cancelJob = (id: string): boolean => {
     event(job, 'log', '実行前に取り消しました');
     return true;
   }
-  if (job.status === 'running' && running?.job === job) {
-    event(job, 'log', '中断しました');
-    running.controller.abort();
-    return true;
-  }
-  return false;
+  const controller = controllers.get(id);
+  if (job.status !== 'running' || controller === undefined) return false;
+  event(job, 'log', '中断しました');
+  controller.abort();
+  return true;
 };
 
 /** 終わったジョブを一覧から消す */

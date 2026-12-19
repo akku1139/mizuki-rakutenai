@@ -19,12 +19,12 @@ node --env-file=.env emojisync.ts
 - スタンプは discord.js の `stickers.create()` を使わず、JSON で直接 API に送ります
   (multipart で送ると Fluxer 側で中身が空とみなされるため)
 
-## purge.js
+## purge.ts
 
 Discord で直近のメッセージを一括削除するボットです。本体とは別のプロセスとして起動します。
 
 ```sh
-node --env-file=.env purge.js
+node --env-file=.env purge.ts
 ```
 
 起動中は、次のコマンドを受け付けます。

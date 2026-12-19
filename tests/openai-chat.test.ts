@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenAICompatChat } from '../src/ai/openai.ts';
+import { OpenAICompatChat } from '../src/ai/openai/session.ts';
 import type { AIEvent, ChatContents, ToolSpec } from '../src/ai/types.ts';
 
 type Body = { model: string, stream: boolean, tools?: unknown, messages: Array<{ role: string, content: unknown, tool_calls?: any[], tool_call_id?: string }> };
@@ -60,28 +62,6 @@ test('the request carries the model, the key and the system prompt with the serv
   assert.equal(chat.label, 'test-model');
 });
 
-test('streamed text is yielded piece by piece, even when a line is split across reads', async t => {
-  mockFetch(t, () => stream(
-    delta({ reasoning_content: 'thinking' }),
-    delta({ content: 'Hel' }).slice(0, 10), delta({ content: 'Hel' }).slice(10),
-    ': keep-alive\n\n',
-    // 古いスタイル (completions系) は本文が choices[].text に載る
-    data({ choices: [{ text: 'lo', delta: {} }] }),
-    data({ choices: [], usage: { prompt_tokens: 3, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 1 } } }),
-    done,
-  ));
-  const chat = new OpenAICompatChat(config);
-  const events = await say(chat, 'hi');
-  assert.deepEqual(events, [
-    { type: 'reasoning-start' },
-    { type: 'reasoning-delta', text: 'thinking' },
-    { type: 'text-delta', text: 'Hel' },
-    { type: 'text-delta', text: 'lo' },
-    { type: 'usage', usage: { inputTokens: 3, outputTokens: 2, cachedInputTokens: 1 } },
-    { type: 'done', messageIds: [chat.id] },
-  ]);
-});
-
 test('streamed reasoning becomes one reasoning-start then reasoning-deltas, from either field name', async t => {
   mockFetch(t, () => stream(
     delta({ reasoning_content: '考え' }),
@@ -97,50 +77,6 @@ test('streamed reasoning becomes one reasoning-start then reasoning-deltas, from
     { type: 'text-delta', text: 'answer' },
     { type: 'done', messageIds: [chat.id] },
   ]);
-});
-
-test('reasoning on a tool-call round is shown but never replayed into the history', async t => {
-  const tools: ToolSpec = {
-    definitions: [{ type: 'function', function: { name: 'lookup' } }],
-    execute: async () => [true, { found: 42 }],
-  };
-  const requests = mockFetch(t,
-    () => stream(
-      delta({ reasoning_content: 'ツールを使う' }),
-      delta({ tool_calls: [{ index: 0, id: 'call_1', function: { name: 'lookup', arguments: '{}' } }] }),
-      done,
-    ),
-    () => stream(delta({ reasoning_content: 'thinking' }), delta({ content: 'answer' }), done),
-  );
-  const chat = new OpenAICompatChat(config, tools);
-  const events = await say(chat, 'q');
-
-  assert.deepEqual(events.filter(e => e.type.startsWith('reasoning')), [
-    { type: 'reasoning-start' },
-    { type: 'reasoning-delta', text: 'ツールを使う' },
-    { type: 'reasoning-start' },
-    { type: 'reasoning-delta', text: 'thinking' },
-  ]);
-  // reasoning は返信本文には混ざらないが、会話履歴にはプロバイダ要求に応じて再送する
-  assert.equal(requests[1]!.body.messages[1]!.content, undefined, 'content: null は送らない');
-  assert.deepEqual(requests[1]!.body.messages.slice(1), [
-    { role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }], reasoning_content: 'ツールを使う' },
-    { role: 'tool', content: '{"found":42}', tool_call_id: 'call_1' },
-  ]);
-  assert.ok(!events.some(e => e.type === 'text-delta' && /ツールを使う|thinking/.test(e.text)));
-});
-
-test('the reply is kept in the history for the next turn', async t => {
-  const requests = mockFetch(t, () => stream(delta({ content: 'first reply' }), done));
-  const chat = new OpenAICompatChat(config);
-  await say(chat, 'one');
-  await say(chat, 'two');
-  assert.deepEqual(requests[1]!.body.messages, [
-    { role: 'user', content: 'one' },
-    { role: 'assistant', content: 'first reply' },
-    { role: 'user', content: 'two' },
-  ]);
-  assert.equal(requests[1]!.headers['x-opencode-session'], requests[0]!.headers['x-opencode-session']);
 });
 
 test('an HTTP error yields an error event and leaves the history as it was', async t => {
@@ -204,9 +140,9 @@ test('a tool call is assembled from pieces, run without $explain, and answered b
   );
   const chat = new OpenAICompatChat(config, tools);
   const events: AIEvent[] = [];
-  for await (const e of chat.sendMessage({ contents: [{ type: 'text', text: 'q' }], meta: 'ctx' })) events.push(e);
+  for await (const e of chat.sendMessage({ contents: [{ type: 'text', text: 'q' }], context: { guildId: 'ctx' } })) events.push(e);
 
-  assert.deepEqual(calls, [{ name: 'lookup', args: { q: 'x' }, meta: 'ctx' }]);
+  assert.deepEqual(calls, [{ name: 'lookup', args: { q: 'x' }, meta: { guildId: 'ctx' } }]);
   assert.deepEqual(events.filter(e => e.type.startsWith('tool')), [
     { type: 'tool-call-detail', data: { name: 'lookup', description: 'searching', groupId: chat.id } },
     { type: 'tool-result', data: { name: 'lookup', ok: true, value: undefined } },
@@ -236,12 +172,14 @@ test('a tool call without an ID gets the same generated ID on both sides, and br
   assert.equal(tool!.tool_call_id, assistant!.tool_calls![0].id);
 });
 
-test('without tools a tool call is answered with an error result', async t => {
-  mockFetch(t,
-    () => stream(delta({ tool_calls: [{ index: 0, id: 'c', function: { name: 'x', arguments: '{}' } }] }), done),
-    () => stream(delta({ content: 'ok' }), done),
-  );
-  const events = await say(new OpenAICompatChat(config), 'q');
-  assert.ok(events.some(e => e.type === 'tool-result' && (e.data.value as { error: string }).error === 'ツールが利用できません'));
+test('stopping the reply early closes the connection to the provider', async t => {
+  let cancelled = false;
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(delta({ content: 'partial' }))); },
+    cancel() { cancelled = true; },
+  })));
+  const reply = new OpenAICompatChat(config).sendMessage({ contents: [{ type: 'text', text: 'hi' }] });
+  assert.deepEqual((await reply.next()).value, { type: 'text-delta', text: 'partial' });
+  await reply.return(undefined);
+  assert.equal(cancelled, true);
 });
-

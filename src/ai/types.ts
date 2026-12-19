@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /// AIバックエンド (RakutenAI / OpenAI互換API) の共通インターフェース。
-/// イベント型は @evex/rakutenai の Thread.sendMessage の戻り値と構造的に一致する。
+/// イベント型は @evex/rakutenai の Thread.sendMessage の戻り値を元にしている。
+/// SDK 側に増えた種類は、アダプタ (RakutenAIChat) が `provider-event` にまとめて流す。
+
+import type { ToolContext } from './tools/types.ts';
 
 export type AIEvent =
   | { type: 'ack', messageId: string }
@@ -16,10 +19,7 @@ export type AIEvent =
     } }
   | { type: 'notification', data: any }
   | { type: 'disconnected' }
-  | { type: 'tool-call', data: Array<{
-      contentType: 'TEXT' | 'SUMMARY_TEXT',
-      textData: { text: string },
-    }> }
+  | { type: 'tool-call', data: unknown }
   | { type: 'tool-call-detail', data: {
       name: string,
       description: string,
@@ -33,6 +33,8 @@ export type AIEvent =
     } }
   | { type: 'image-thumbnail', url: string }
   | { type: 'image', url: string }
+  /** プロバイダ固有のイベント (進捗の文言など)。ログに出すだけで、返信には使わない */
+  | { type: 'provider-event', kind: string, data: unknown }
   | { type: 'error', code: string, message: string, trace: {
       id: string,
       url: string,
@@ -61,7 +63,7 @@ export interface ToolSpec {
   execute(
     name: string,
     args: Record<string, unknown>,
-    meta: unknown,
+    context?: ToolContext,
   ): Promise<[true, unknown] | [false, { error: string }]>,
 }
 
@@ -74,8 +76,8 @@ export interface ChatSession {
   sendMessage(message: {
     mode?: 'USER_INPUT' | 'DEEP_THINK' | 'AI_READ',
     contents: ChatContents,
-    /** ツール実行時に渡されるコンテキスト (呼び出し元メッセージなど) */
-    meta?: unknown,
+    /** ツールが動く場面 (呼び出し元メッセージなど) */
+    context?: ToolContext,
   }): AsyncGenerator<AIEvent>,
   /** 履歴をクライアント側で持つバックエンド (OpenAI互換) のみ実装 */
   setSystemPrompt?(text: string): void,

@@ -12,7 +12,6 @@ Evex の Discord サーバーと Fluxer サーバーで動いているボット�
 | チャンネル同期 (fluxsync) | Discord ⇔ Fluxer | webhook でメッセージとリアクションを双方向に同期します | [docs/fluxsync.md](docs/fluxsync.md) |
 | サーバーログ | Discord / Fluxer | メッセージの削除・編集、メンバーの参加・退出を webhook に記録します | [docs/features.md](docs/features.md#サーバーログ) |
 | 安価 | Discord | `>>n` と書くと、n 件後の投稿者を通知します | [docs/features.md](docs/features.md#安価) |
-| コイン監視 | Discord | MEXC の 114514USDT の約定を30秒ごとに報告します | [docs/features.md](docs/features.md#コイン監視) |
 | MiQ | Fluxer | 返信先のメッセージから引用画像を作ります | [docs/features.md](docs/features.md#miq) |
 
 コマンドの一覧は [docs/commands.md](docs/commands.md) にまとめています。
@@ -37,11 +36,10 @@ pnpm start   # node --env-file=.env index.ts
 - [docs/ai.md](docs/ai.md): AI アシスタントの仕組み (プロバイダ、文脈、ツール、429 対策)
 - [docs/fluxsync.md](docs/fluxsync.md): Discord ⇔ Fluxer チャンネル同期
 - [docs/admin.md](docs/admin.md): 管理パネルとバックグラウンドジョブ
-- [docs/features.md](docs/features.md): サーバーログ、安価、コイン監視、MiQ
-- [docs/scripts.md](docs/scripts.md): 単発実行のスクリプト (`emojisync.ts`、`purge.js`)
+- [docs/features.md](docs/features.md): サーバーログ、安価、MiQ
+- [docs/scripts.md](docs/scripts.md): 単発実行のスクリプト (`emojisync.ts`、`purge.ts`)
 - [docs/development.md](docs/development.md): ディレクトリ構成、ハードコードされた ID、テスト
 
 ## ライセンス
 
 - プロジェクト全体: AGPL-3.0-or-later
-- `mexc-proto/` 以下: Apache-2.0

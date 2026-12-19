@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from './src/log.ts';
 
 // EvexのDiscordサーバーのアニメーション絵文字とスタンプ(スティッカー)をFluxerサーバーへコピーする。
 // 静止画の絵文字は移行済みなので対象にしない。
@@ -9,6 +8,7 @@ import { log, info, warn, error } from './src/log.ts';
 import { Client, GatewayIntentBits, type Guild } from 'discord.js';
 import process from 'node:process';
 import { Buffer } from 'node:buffer';
+import { error, log } from './src/log.ts';
 
 const DISCORD_GUILD = '1255359848644608035';
 const FLUXER_GUILD = '1493971310876907609';

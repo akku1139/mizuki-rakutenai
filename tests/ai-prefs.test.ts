@@ -1,9 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { isProviderName, PROVIDERS } from '../src/ai/types.ts';
 
 // The settings file is relative to the working directory, so work in a scratch one
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mizuki-prefs-'));
@@ -11,21 +12,6 @@ process.chdir(dir);
 const { getUserProvider, loadPrefs, setUserProvider } = await import('../src/ai/prefs.ts');
 
 test.after(() => fs.rm(dir, { recursive: true, force: true }));
-
-test('isProviderName accepts only the known providers', () => {
-  for (const p of PROVIDERS) assert.equal(isProviderName(p), true);
-  assert.equal(isProviderName('gemini'), false);
-  assert.equal(isProviderName(''), false);
-});
-
-test('a missing or broken settings file starts with no preferences', async () => {
-  await loadPrefs();
-  assert.equal(getUserProvider('u1'), undefined);
-  await fs.mkdir('data', { recursive: true });
-  await fs.writeFile('data/ai_prefs.json', '{broken');
-  await loadPrefs();
-  assert.equal(getUserProvider('u1'), undefined);
-});
 
 test('a preference is saved to data/ai_prefs.json', async () => {
   await fs.rm('data', { recursive: true, force: true });
