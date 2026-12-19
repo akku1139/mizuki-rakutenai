@@ -9,8 +9,8 @@
 /// 保存先は `data/memory/<guildId>.json`。正本はローカルで、Notion は後から合流させる
 /// (Notion が落ちていても会話が止まらないように)。
 
-import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { JsonFile } from '../json-file.ts';
 
 export type MemoryScope = 'guild' | 'user';
 
@@ -48,7 +48,9 @@ const MEMORY_DIR = './data/memory';
 
 const cache = new Map<string, GuildMemory>();
 
-const pathOf = (guildId: string): string => `${MEMORY_DIR}/${guildId}.json`;
+// 途中で落ちても壊れないよう、書いてから置き換える
+const fileOf = (guildId: string): JsonFile<GuildMemory> =>
+  new JsonFile(`${MEMORY_DIR}/${guildId}.json`, { pretty: true, atomic: true });
 
 /** 想起用の id。短くて衝突しない程度 */
 export const newFactId = (): string => `m_${createHash('sha1').update(crypto.randomUUID()).digest('hex').slice(0, 8)}`;
@@ -64,17 +66,13 @@ const sameText = (a: string, b: string): boolean =>
 export const loadMemory = async (guildId: string): Promise<GuildMemory> => {
   const hit = cache.get(guildId);
   if (hit !== undefined) return hit;
-  let memory: GuildMemory = { guildId, facts: [] };
-  try {
-    const raw = JSON.parse(await fs.readFile(pathOf(guildId), 'utf8')) as Partial<GuildMemory>;
-    memory = {
-      guildId,
-      facts: Array.isArray(raw.facts) ? raw.facts.filter(isFact) : [],
-      ...(typeof raw.syncedAt === 'number' ? { syncedAt: raw.syncedAt } : {}),
-    };
-  } catch {
-    // ファイルが無い / 壊れている → 空から始める
-  }
+  // ファイルが無い / 壊れている → 空から始める
+  const raw = (await fileOf(guildId).read() ?? {}) as Partial<GuildMemory>;
+  const memory: GuildMemory = {
+    guildId,
+    facts: Array.isArray(raw.facts) ? raw.facts.filter(isFact) : [],
+    ...(typeof raw.syncedAt === 'number' ? { syncedAt: raw.syncedAt } : {}),
+  };
   cache.set(guildId, memory);
   return memory;
 };
@@ -92,11 +90,7 @@ export const saveMemory = async (memory: GuildMemory): Promise<void> => {
   const trimmed = trimFacts(memory.facts);
   memory.facts = trimmed;
   cache.set(memory.guildId, memory);
-  await fs.mkdir(MEMORY_DIR, { recursive: true });
-  const body = JSON.stringify(memory, null, 2);
-  // 途中で落ちても壊れないよう、書いてから置き換える
-  await fs.writeFile(`${pathOf(memory.guildId)}.tmp`, body);
-  await fs.rename(`${pathOf(memory.guildId)}.tmp`, pathOf(memory.guildId));
+  await fileOf(memory.guildId).write(memory);
 };
 
 /** 上限を超えたら、pinned 以外の古いものから捨てる */

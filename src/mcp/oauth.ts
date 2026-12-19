@@ -14,9 +14,9 @@ import type {
   StoredOAuthClientInformation,
   StoredOAuthTokens,
 } from '@modelcontextprotocol/client';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { JsonFile } from '../json-file.ts';
 
 /** サーバーごとに保存する認可情報 */
 export interface StoredAuth {
@@ -255,23 +255,20 @@ export const listenForCallback = (): Promise<CallbackListener> => new Promise((r
 
 /** 認可情報をサーバー名ごとに 1 つのファイルへ保存する */
 export class McpAuthStore {
-  readonly #file: string;
+  readonly #file: JsonFile<Record<string, StoredAuth>>;
   #cache: Record<string, StoredAuth> | undefined;
 
   constructor(dir: string) {
-    this.#file = path.join(dir, 'mcp-oauth.json');
+    // トークンが入るので、持ち主だけが読めるように作る
+    this.#file = new JsonFile(path.join(dir, 'mcp-oauth.json'), { pretty: true, mode: 0o600 });
   }
 
   async #load(): Promise<Record<string, StoredAuth>> {
     if (this.#cache !== undefined) return this.#cache;
     const loaded: Record<string, StoredAuth> = {};
-    try {
-      const raw = JSON.parse(await readFile(this.#file, 'utf8')) as Record<string, unknown>;
-      for (const [name, value] of Object.entries(raw ?? {})) {
-        if (value && typeof value === 'object') loaded[name] = value as StoredAuth;
-      }
-    } catch {
-      // ファイルが無い / 壊れているときは空から始める
+    // ファイルが無い / 壊れているときは空から始める
+    for (const [name, value] of Object.entries(await this.#file.read() ?? {})) {
+      if (value && typeof value === 'object') loaded[name] = value as StoredAuth;
     }
     this.#cache = loaded;
     return loaded;
@@ -285,8 +282,7 @@ export class McpAuthStore {
     const all = await this.#load();
     all[server] = data;
     try {
-      await mkdir(path.dirname(this.#file), { recursive: true });
-      await writeFile(this.#file, JSON.stringify(all, null, 2), { mode: 0o600 });
+      await this.#file.write(all);
     } catch {
       // 保存できなくても接続は続ける (次の起動で認可し直しになる)
     }
