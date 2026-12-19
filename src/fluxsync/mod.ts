@@ -7,13 +7,15 @@
 ///
 /// 転送の流れは両方向で同じなので、ここには方向によらない形で 1 回だけ書く
 /// (`from` 側で起きたことを `to` 側に反映する)。プラットフォームごとの出し方の違いは
-/// sides.ts の `Side` が持つ。
+/// `Side` (sides.ts) が持ち、実装は side-discord.ts と side-fluxer.ts にある。
 
 import type { MessageReaction, PartialMessageReaction, PartialUser, Snowflake, TextChannel, User as DiscordUser } from 'discord.js';
 import { discord } from '../clients.ts';
 import { settings } from '../config.ts';
 import { error, log } from '../log.ts';
-import { discordSide, fluxerSide, type Edited, type Incoming, type Side } from './sides.ts';
+import { discordSide } from './side-discord.ts';
+import { fluxerSide } from './side-fluxer.ts';
+import type { Edited, Incoming, Side } from './sides.ts';
 import { saveWhMap, whMapDiscord, whMapFluxer, type WebhookLink } from './state.ts';
 
 // TODO:
