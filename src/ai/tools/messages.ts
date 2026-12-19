@@ -3,8 +3,9 @@
 /// fetch_message / fetch_messages_history: メッセージを URL や位置で読むツール。
 
 import type { Client, Message } from 'discord.js';
+import { resolveChannel } from './channels.ts';
 import {
-  accessError, channelsOf, clientForUrl, fetchFailure, messageForModel, parseMessageUrl, resolveChannel,
+  accessError, channelsOf, clientForUrl, fetchFailure, messageForModel, parseMessageUrl,
   type ChannelLike, type GuildLike,
 } from './discord.ts';
 import { errText, hasMessage, NEEDS_MESSAGE, type AITool, type MessageContext } from './types.ts';

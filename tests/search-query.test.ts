@@ -4,7 +4,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeQuery, parseSearchQuery, parseWhen } from '../src/ai/tools/search-query.ts';
+import { describeQuery } from '../src/ai/tools/search/describe.ts';
+import { parseSearchQuery } from '../src/ai/tools/search/parse.ts';
+import { parseWhen } from '../src/ai/tools/search/when.ts';
 
 process.env['READABILITY_ENDPOINT'] = 'https://readability.invalid/read';
 process.env['SEARCH_ENDPOINT'] = 'https://search.invalid/search';

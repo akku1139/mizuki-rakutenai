@@ -10,7 +10,7 @@ import { memoryTool } from '../../memory/tools.ts';
 import type { ToolSpec } from '../types.ts';
 import { mcpTools } from './mcp.ts';
 import { fetchMessage, fetchMessagesHistory } from './messages.ts';
-import { searchMessages } from './search.ts';
+import { searchMessages } from './search/mod.ts';
 import type { AITool, AIToolResult, ToolContext } from './types.ts';
 import { readWeb, searchWeb, wikipediaRead, wikipediaSearch } from './web.ts';
 
