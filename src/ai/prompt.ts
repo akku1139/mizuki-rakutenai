@@ -7,7 +7,7 @@
 
 import { DISCORD_USER_ID, FLUXER_USER_ID } from '../clients.ts';
 import { MEMORY_TOOL_GUIDE } from '../memory/recall.ts';
-import { getMcpTools, getMcpStatus } from './mcp-registry.ts';
+import { getMcpTools, getMcpStatus } from '../mcp/registry.ts';
 
 export const buildSystemPrompt = async (provider?: string): Promise<string> => {
   const includeMcp = provider !== 'rakutenai';

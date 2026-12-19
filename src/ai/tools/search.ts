@@ -49,16 +49,11 @@ interface SearchPage {
   retry_after?: number,
 }
 
-/** サーバーのテキストチャンネルとスレッド */
-const textChannelsOf = (guild: GuildLike): SearchTarget[] => {
-  const { channels, threads } = channelsOf(guild);
-  return [
-    ...channels
-      .filter(ch => typeof ch?.isTextBased !== 'function' || ch.isTextBased())
-      .map(ch => ({ id: ch.id, name: `#${ch.name ?? ch.id}`, parentId: ch.parentId })),
-    ...threads.map(t => ({ id: t.id, name: `#${t.parent?.name ?? '?'} / ${t.name}`, parentId: t.parentId })),
-  ];
-};
+/** サーバーのテキストチャンネル (スレッドを含む) */
+const textChannelsOf = (guild: GuildLike): SearchTarget[] =>
+  channelsOf(guild)
+    .filter(ch => typeof ch?.isTextBased !== 'function' || ch.isTextBased())
+    .map(ch => ({ id: ch.id, name: `#${ch.name ?? ch.id}`, parentId: ch.parentId }));
 
 /** `in:` の値 (チャンネル ID / #名前 / メッセージやチャンネルの URL) を対象に解決する */
 const resolveTargets = (values: readonly string[], guild: GuildLike, fallback: SearchTarget): { targets: SearchTarget[], missing: string[] } => {

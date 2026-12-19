@@ -5,8 +5,8 @@
 /// 少ないうちは 1 つずつそのままツールとして出す。多いと定義だけでトークンを食うので、
 /// `search_tools` で探して `run_tool` で呼ぶ 2 つだけを出す (teapot と同じ方式)。
 
-import { callMcpTool, getMcpTools } from '../mcp-registry.ts';
-import { flattenToolName, type McpTool } from '../mcp.ts';
+import { flattenToolName, type McpTool } from '../../mcp/client.ts';
+import { callMcpTool, getMcpTools } from '../../mcp/registry.ts';
 import type { AITool } from './types.ts';
 
 /** これを超えたら search_tools / run_tool に切り替える */

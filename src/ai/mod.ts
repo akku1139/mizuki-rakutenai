@@ -12,7 +12,7 @@
 import { TextChannel, ThreadChannel, type Message, type OmitPartialGroupDMChannel, type Snowflake } from 'discord.js';
 import { DISCORD_USER_ID, discord, FLUXER_USER_ID, fluxer } from '../clients.ts';
 import { error, info } from '../log.ts';
-import { connectAllMcp } from './mcp-registry.ts';
+import { connectAllMcp } from '../mcp/registry.ts';
 import { runAgent } from './agent.ts';
 import { runCommand } from './commands.ts';
 import { buildInput } from './input.ts';

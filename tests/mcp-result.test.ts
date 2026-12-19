@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { resultText } from '../src/ai/mcp.ts';
+import { resultText } from '../src/mcp/client.ts';
 
 const noRead = async (uri: string) => `[unread ${uri}]`;
 

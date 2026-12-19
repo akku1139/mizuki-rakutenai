@@ -14,7 +14,6 @@ export interface ChannelLike {
   id: string,
   name?: string,
   parentId?: string | null,
-  parent?: { name?: string } | null,
   guildId?: string,
   guild?: { id?: string },
   isTextBased?(): boolean,
@@ -25,11 +24,10 @@ export interface ChannelLike {
   },
 }
 
-/** サーバーのうち、チャンネルを探すのに使う部分 (スレッドのキャッシュが無いクライアントもある) */
+/** サーバーのうち、チャンネルを探すのに使う部分 */
 export interface GuildLike {
   id: string,
   channels: { cache: { values(): Iterable<ChannelLike> } },
-  threads?: { cache?: { values(): Iterable<ChannelLike> } },
 }
 
 /** discord.com/fluxer.app のメッセージURL (またはチャンネルURL) をパースする */
@@ -50,11 +48,9 @@ export const clientForUrl = (url: string, fallback: Client<boolean>): Client<boo
   return fallback;
 };
 
-/** サーバーのチャンネルとスレッド */
-export const channelsOf = (guild: GuildLike | null | undefined): { channels: ChannelLike[], threads: ChannelLike[] } => ({
-  channels: [...(guild?.channels?.cache?.values?.() ?? [])],
-  threads: [...(guild?.threads?.cache?.values?.() ?? [])],
-});
+/** サーバーのチャンネル。discord.js では、スレッドもこのキャッシュに入っている */
+export const channelsOf = (guild: GuildLike | null | undefined): ChannelLike[] =>
+  [...(guild?.channels?.cache?.values?.() ?? [])];
 
 /** ブラックリストはチャンネル単位。スレッドは親チャンネルで判定する */
 export const isBlacklisted = (channel: { id: string, parentId?: string | null }): boolean => {
@@ -111,8 +107,7 @@ export const fetchFailure = (channel: ChannelLike, e: unknown): AIToolError => {
 /** チャンネル名の候補 (曖昧一致のエラーに添える) */
 export const channelNameCandidates = (guild: GuildLike | null | undefined, wanted: string, limit = 5): string[] => {
   const needle = wanted.toLowerCase().replace(/^#/, '').trim();
-  const { channels, threads } = channelsOf(guild);
-  const scored = [...channels, ...threads]
+  const scored = channelsOf(guild)
     .map(c => String(c.name ?? ''))
     .map(name => {
       const lower = name.toLowerCase();
@@ -165,8 +160,7 @@ export const resolveChannel = async (
   const guild = msg.guild as unknown as GuildLike | null;
   if (guild === null) return { error: { error: 'サーバー外ではチャンネル名で指定できません (URL か ID を使ってください)' } };
 
-  const { channels, threads } = channelsOf(guild);
-  const pool = [...channels, ...threads].filter(c => typeof c?.isTextBased === 'function' && c.isTextBased());
+  const pool = channelsOf(guild).filter(c => typeof c?.isTextBased === 'function' && c.isTextBased());
   // bot が読めるチャンネルを優先する (名前は合っているのに権限が無い、を避ける)
   const readable = (c: ChannelLike): boolean => {
     try {

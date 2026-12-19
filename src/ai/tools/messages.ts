@@ -38,10 +38,9 @@ export const fetchMessage: AITool = {
   },
 };
 
-/** ID だけの anchor がどのチャンネルのメッセージかを、サーバーのチャンネルとスレッドを順に当たって探す */
+/** ID だけの anchor がどのチャンネルのメッセージかを、サーバーのチャンネルを順に当たって探す */
 const findChannelOfMessage = async (guild: GuildLike, messageId: string): Promise<ChannelLike | undefined> => {
-  const { channels, threads } = channelsOf(guild);
-  for (const channel of [...channels.filter(c => c.isTextBased?.() === true), ...threads]) {
+  for (const channel of channelsOf(guild).filter(c => c.isTextBased?.() === true)) {
     try {
       if (await channel.messages.fetch(messageId)) return channel;
     } catch { /* このチャンネルには無い */ }
