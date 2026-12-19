@@ -19,8 +19,8 @@ interface Server {
   status: Status,
   lastError?: string,
   oauthRequired?: boolean,
-  /** 進行中の接続。同時に何度もつなぎに行かないために持つ */
-  connecting?: Promise<void>,
+  /** 進行中の接続と、そのときの設定。同じ設定で同時に何度もつなぎに行かないために持つ */
+  connecting?: { cfg: McpServerConfig, done: Promise<void> },
 }
 
 const servers = new Map<string, Server>();
@@ -52,10 +52,9 @@ export const applyMcpConfigs = (configs: McpServerConfig[]): void => {
       servers.set(cfg.name, { cfg, tools: [], status: initialStatus(cfg) });
       continue;
     }
-    if (JSON.stringify(server.cfg) !== JSON.stringify(cfg)) {
-      setConnection(server, undefined);
-      server.status = initialStatus(cfg);
-    }
+    if (JSON.stringify(server.cfg) === JSON.stringify(cfg)) continue;
+    setConnection(server, undefined);
+    server.status = initialStatus(cfg);
     server.cfg = cfg;
   }
 };
@@ -77,29 +76,42 @@ const needsAuth = (e: unknown): boolean => {
   return status === 401 || status === 403 || /unauthoriz|invalid_token|authorization required/i.test(messageOf(e));
 };
 
-/** つなぎ、ツール一覧を取る。失敗したら状態に理由を残して throw する */
+/**
+ * つなぎ、ツール一覧を取る。失敗したら状態に理由を残して throw する。
+ * つないでいる間に設定が変わったら、その結果は捨てる (新しい設定でつなぎ直す側に任せる)。
+ */
 const connect = (server: Server): Promise<void> => {
-  server.connecting ??= (async () => {
+  const { cfg } = server;
+  if (server.connecting?.cfg === cfg) return server.connecting.done;
+  const current = (): boolean => server.cfg === cfg;
+  const run = async (): Promise<void> => {
     server.status = 'connecting';
     server.lastError = undefined;
     try {
-      const conn = await connectMcp(server.cfg, await authFor(server.cfg.name));
-      setConnection(server, conn, await conn.tools());
+      const conn = await connectMcp(cfg, await authFor(cfg.name));
+      const tools = await conn.tools();
+      if (!current()) { void conn.close(); return; }
+      setConnection(server, conn, tools);
       server.status = 'connected';
       server.oauthRequired = false;
     } catch (e) {
-      server.status = 'error';
-      server.lastError = messageOf(e);
-      if (needsAuth(e)) {
-        server.oauthRequired = true;
-        server.lastError = 'this server requires OAuth — use authorize';
+      if (current()) {
+        server.status = 'error';
+        server.lastError = messageOf(e);
+        if (needsAuth(e)) {
+          server.oauthRequired = true;
+          server.lastError = 'this server requires OAuth — use authorize';
+        }
       }
       throw e;
-    } finally {
-      server.connecting = undefined;
     }
-  })();
-  return server.connecting;
+  };
+  const attempt = { cfg, done: run() };
+  server.connecting = attempt;
+  // 終わったら、進行中の印を外す (その間に別の接続が始まっていたら、そちらは残す)
+  const clear = (): void => { if (server.connecting === attempt) server.connecting = undefined; };
+  attempt.done.then(clear, clear);
+  return attempt.done;
 };
 
 const serverNamed = (name: string): Server => {

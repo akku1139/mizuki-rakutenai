@@ -44,17 +44,20 @@ export class Reply {
   /** 最初の 1 通だけリプライ、残りは通常の投稿として送る */
   async #post(parts: string[]): Promise<Message[]> {
     const sent: Message[] = [];
+    let first = this.#first;
     for (const part of parts) {
-      sent.push(this.#first ? await this.#to.reply(part) : await this.#to.channel.send(part));
-      this.#first = false;
+      sent.push(first ? await this.#to.reply(part) : await this.#to.channel.send(part));
+      first = false;
     }
     this.sentIds.push(...sent.map(msg => msg.id));
     return sent;
   }
 
-  /** 本文を整形し、分割して送る */
-  #send(text: string): Promise<Message[]> {
-    return this.#post(splitLongString(format(text), PART_CHARS));
+  /** 本文を整形し、分割して送る。本文を送ったら、以降はリプライにしない */
+  async #send(text: string): Promise<Message[]> {
+    const sent = await this.#post(splitLongString(format(text), PART_CHARS));
+    this.#first = false;
+    return sent;
   }
 
   async #flush(): Promise<void> {
@@ -67,6 +70,7 @@ export class Reply {
   /**
    * RakutenAI の画像生成: サムネイルの URL を貼り、完成したら最終版の URL に書き換える。
    * URL はそのまま送る (本文と同じ整形を通すと `<...>` で囲まれ、画像が表示されない)。
+   * 本文より先に画像を出したときは、画像も、その後の本文もリプライになる。
    */
   async #showImage(url: string, final: boolean): Promise<void> {
     await this.#flush();

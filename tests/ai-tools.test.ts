@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-// The endpoint tools are only enabled when these are set when the module loads
+// The endpoint tools are only enabled when their endpoints are configured
 process.env['READABILITY_ENDPOINT'] = 'https://readability.invalid/read';
 process.env['SEARCH_ENDPOINT'] = 'https://search.invalid/search';
 const { builtinTools, executeTool: executeAITool, toOpenAITools } = await import('../src/ai/tools/mod.ts');

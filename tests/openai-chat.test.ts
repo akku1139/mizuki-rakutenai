@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { OpenAICompatChat } from '../src/ai/openai/session.ts';
@@ -168,4 +170,16 @@ test('a tool call without an ID gets the same generated ID on both sides, and br
   const [assistant, tool] = requests[1]!.body.messages.slice(1);
   assert.match(assistant!.tool_calls![0].id, /^call_/);
   assert.equal(tool!.tool_call_id, assistant!.tool_calls![0].id);
+});
+
+test('stopping the reply early closes the connection to the provider', async t => {
+  let cancelled = false;
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(delta({ content: 'partial' }))); },
+    cancel() { cancelled = true; },
+  })));
+  const reply = new OpenAICompatChat(config).sendMessage({ contents: [{ type: 'text', text: 'hi' }] });
+  assert.deepEqual((await reply.next()).value, { type: 'text-delta', text: 'partial' });
+  await reply.return(undefined);
+  assert.equal(cancelled, true);
 });

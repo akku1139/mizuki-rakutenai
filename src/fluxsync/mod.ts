@@ -251,20 +251,25 @@ const onFluxerMessageUpdate = async (updated: Edited): Promise<void> => {
   }
 };
 
+// 削除: 対応は必ず忘れる。相手側を消すのは、元の投稿が消されたときだけ
+// (転送された投稿が消されても、相手側の元の投稿は webhook では消せない)
+
 const onDiscordMessageDelete = async (m: Edited): Promise<void> => {
   const fluxerId = dToF.get(m.id);
-  const route = routeOf(whMapDiscord, whMapFluxer, m);
-  if (fluxerId === undefined || route === undefined) return;
+  if (fluxerId === undefined) return;
   unlinkMessages(m.id, fluxerId);
+  const route = routeOf(whMapDiscord, whMapFluxer, m);
+  if (route === undefined) return;
   const res = await fluxerWebhook(route.target, `/messages/${fluxerId}`, { method: 'DELETE' });
   if (!res.ok) error('fluxer webhook delete error:', res.status, await res.text());
 };
 
 const onFluxerMessageDelete = async (m: Edited): Promise<void> => {
   const discordId = fToD.get(m.id);
-  const route = routeOf(whMapFluxer, whMapDiscord, m);
-  if (discordId === undefined || route === undefined) return;
+  if (discordId === undefined) return;
   unlinkMessages(discordId, m.id);
+  const route = routeOf(whMapFluxer, whMapDiscord, m);
+  if (route === undefined) return;
   await getDiscordWH(route.target).deleteMessage(discordId);
 };
 

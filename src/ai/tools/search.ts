@@ -8,6 +8,7 @@
 /// 網羅したと誤解させるため)。
 
 import { SnowflakeUtil } from 'discord.js';
+import { config } from '../../config.ts';
 import { log } from '../../log.ts';
 import { channelNameCandidates, channelsOf, isBlacklisted, type GuildLike } from './discord.ts';
 import { describeQuery, parseSearchQuery, type SearchQuery } from './search-query.ts';
@@ -229,7 +230,10 @@ export const searchMessages: AITool = {
       const resolved = everywhere
         ? { targets: textChannelsOf(guild).filter(t => !isBlacklisted(t)).slice(0, SEARCH_MAX_CHANNELS), missing: [] }
         : resolveTargets(requested, guild, current);
-      const targets = resolved.targets.filter(t => !isBlacklisted(t));
+      // 名指しされたチャンネルは、そのチャンネル自身が登録されているときだけ外す
+      // (親の登録まで見るのは、サーバー全体を対象にしたときだけ)
+      const blacklist = config.blacklistedChannels ?? [];
+      const targets = resolved.targets.filter(t => !blacklist.includes(t.id));
       const { missing } = resolved;
       if (targets.length === 0) {
         const candidates = [...new Set(missing.flatMap(m => channelNameCandidates(guild, m)))].slice(0, 8);

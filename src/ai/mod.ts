@@ -37,6 +37,12 @@ const isForMizuki = (m: Incoming): boolean =>
   && m.guild !== null
   && !BAN_LIST.includes(m.author.id);
 
+/** 失敗をユーザーに知らせる。知らせられなくてもログには残す */
+const reportError = async (m: Incoming, e: unknown): Promise<void> => {
+  error(m.id, ': An error occurred during processing\n', e);
+  await m.reply(`ERROR:\n\`\`\`\n${e}\n\`\`\``).catch(sendError => error(m.id, ': failed to report the error\n', sendError));
+};
+
 /** メッセージ 1 件を処理する (messageCreate のハンドラ) */
 export const handleMessage = async (m: Incoming): Promise<void> => {
   if (!isForMizuki(m)) return;
@@ -52,27 +58,33 @@ export const handleMessage = async (m: Incoming): Promise<void> => {
     });
 
     await inTurn(conversation, async () => {
-      info(m.id, ': start');
-      showTyping(m);
+      // 失敗の報告まで順番の中で済ませる (次の依頼の文脈に、この報告が入るように)
+      try {
+        info(m.id, ': start');
+        showTyping(m);
 
-      const contents = await buildInput(m, conversation);
-      conversation.preamble = '';
+        const contents = await buildInput(m, conversation);
+        conversation.preamble = '';
 
-      const reply = new Reply(m);
-      const result = await runAgent(conversation.chat, contents, { msg: m }, {
-        tickEvery: 7,
-        onTick: () => showTyping(m),
-        onEvent: event => reply.onEvent(event),
-      });
-      // モデルからエラーが返った会話は続けられないので破棄する (次の依頼で作り直す)
-      if (result.error !== undefined) dropConversation(key, conversation);
+        const reply = new Reply(m);
+        const result = await runAgent(conversation.chat, contents, { msg: m }, {
+          tickEvery: 7,
+          onTick: () => showTyping(m),
+          onEvent: event => {
+            // モデルからエラーが返った会話は続けられないので、その場で破棄する (次の依頼で作り直す)
+            if (event.type === 'error') dropConversation(key, conversation);
+            return reply.onEvent(event);
+          },
+        });
 
-      await reply.finish(conversation.chat.label, result);
-      conversation.lastIds = reply.sentIds;
+        await reply.finish(conversation.chat.label, result);
+        conversation.lastIds = reply.sentIds;
+      } catch (e) {
+        await reportError(m, e);
+      }
     });
   } catch (e) {
-    error(m.id, ': An error occurred during processing\n', e);
-    await m.reply(`ERROR:\n\`\`\`\n${e}\n\`\`\``).catch(sendError => error(m.id, ': failed to report the error\n', sendError));
+    await reportError(m, e);
   }
 };
 

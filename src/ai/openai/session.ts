@@ -179,8 +179,8 @@ export class OpenAICompatChat implements ChatSession {
     }
 
     let completion: Completion;
+    const reading = readCompletion(stream);
     try {
-      const reading = readCompletion(stream);
       for (;;) {
         const step = await reading.next();
         if (step.done) { completion = step.value; break; }
@@ -193,6 +193,9 @@ export class OpenAICompatChat implements ChatSession {
       const status = (err as APIError)?.status ?? (err as APIError)?.code ?? '-';
       yield this.#error(status, 'OpenAI-compat API error (stream)', err);
       return false;
+    } finally {
+      // 途中で止められたら (ジョブの中断など)、読み取りを閉じてプロバイダへの接続を切る
+      await reading.return(undefined as never).catch(() => {});
     }
 
     const { text, calls, usage } = completion;

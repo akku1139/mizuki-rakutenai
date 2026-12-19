@@ -6,7 +6,7 @@
 /// バックグラウンドジョブの発行もできる。`admin.token` を設定しない限り認証は無いので、
 /// 外部には公開しないこと (docs/admin.md)。
 
-import type { Client } from 'discord.js';
+import { ChannelType, type Client } from 'discord.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import { getAIStatus } from '../ai/sessions.ts';
@@ -24,14 +24,14 @@ const UI = fs.readFileSync(new URL('./ui.html', import.meta.url), 'utf8');
 /** 見つからないものを指されたときに投げる (404 で返す) */
 class NotFound extends Error {}
 
-interface Request {
+interface ApiRequest {
   query: URLSearchParams,
   /** JSON の本文を読む。JSON でなければ 400 */
   body<T>(): Promise<T>,
 }
 
 /** 返した値を JSON にして 200 で返す。投げたエラーは、理由を付けて 400 (NotFound は 404) で返す */
-type Handler = (request: Request) => unknown;
+type Handler = (request: ApiRequest) => unknown;
 
 const blacklist = (): string[] => config.blacklistedChannels ?? [];
 
@@ -51,7 +51,7 @@ interface ChannelRow {
 const listChannels = async (client: Client, platform: string): Promise<ChannelRow[]> => {
   const rows: ChannelRow[] = [];
   for (const guild of client.guilds.cache.values()) {
-    const categories = new Map(guild.channels.cache.filter(c => c.type === 4).map(c => [c.id, c.name]));
+    const categories = new Map(guild.channels.cache.filter(c => c.type === ChannelType.GuildCategory).map(c => [c.id, c.name]));
     const categoryOf = (parentId: string | null | undefined): string => {
       const name = parentId ? categories.get(parentId) : undefined;
       return name ? `${name} / ` : '';
@@ -91,7 +91,7 @@ const blacklistTarget = (channelId: string): string => {
   return channelId;
 };
 
-const upsertMcpServer = async (request: Request): Promise<unknown> => {
+const upsertMcpServer = async (request: ApiRequest): Promise<unknown> => {
   const cfg = await request.body<McpServerConfig>();
   const servers = config.mcpServers ??= [];
   const index = servers.findIndex(c => c.name === cfg.name);
@@ -104,7 +104,7 @@ const upsertMcpServer = async (request: Request): Promise<unknown> => {
   return { ok: true };
 };
 
-const removeMcpServer = ({ query }: Request): unknown => {
+const removeMcpServer = ({ query }: ApiRequest): unknown => {
   const name = query.get('name');
   if (!name) throw new Error('name required');
   config.mcpServers = (config.mcpServers ?? []).filter(c => c.name !== name);
@@ -113,7 +113,7 @@ const removeMcpServer = ({ query }: Request): unknown => {
   return { ok: true };
 };
 
-const setBlacklist = async (request: Request): Promise<unknown> => {
+const setBlacklist = async (request: ApiRequest): Promise<unknown> => {
   const { channelId, blacklisted } = await request.body<{ channelId: string, blacklisted: boolean }>();
   const target = blacklistTarget(channelId);
   config.blacklistedChannels = blacklisted
