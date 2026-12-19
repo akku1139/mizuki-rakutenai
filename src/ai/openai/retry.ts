@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+/// The only place that retries requests to the provider (the SDK's own retries are turned off
+/// with `maxRetries: 0` in session.ts, so nothing is sent twice).
+///
+/// Keep the policy written in docs/ai.md: at most 3 retries, honour `Retry-After`, give up when
+/// the wait exceeds 60 s, never resend on quota errors, short waits for 5xx and dropped
+/// connections, and one retry for a 400 "could not be rendered". tests/openai-retry.test.ts
+/// checks these.
+
 const MAX_RETRIES = 3;
 const MAX_WAIT_MS = 60_000;
 

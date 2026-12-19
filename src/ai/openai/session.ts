@@ -5,41 +5,31 @@
 /// 結果を送り返すループを内部で回す。
 ///
 /// ここは会話の進め方だけを持つ。
+/// - 履歴と、その不変条件は transcript.ts
+/// - ツールの実行は tool-run.ts
+/// - ストリームの読み取りは stream.ts
 /// - プロバイダごとの癖 (送る形、思考過程のフィールド) は wire.ts
-/// - 履歴を予算に収める処理は compactor.ts
+/// - 履歴を予算に収める処理は compact/
 /// - 再試行は retry.ts
 
 import OpenAI, { APIError } from 'openai';
 import { log } from '../../log.ts';
 import type { ToolContext } from '../tools/types.ts';
 import type { AIEvent, ChatContents, ChatFile, ChatSession, ToolSpec } from '../types.ts';
-import { COMPACT_INSTRUCTION, COMPACT_UPDATE_INSTRUCTION, type History } from './compact.ts';
-import { budgetFor, Compactor, Transcript } from './compactor.ts';
+import { budgetFor } from './compact/budget.ts';
+import { Compactor } from './compact/mod.ts';
+import { requestSummary } from './compact/summarize.ts';
+import type { OpenAICompatConfig } from './config.ts';
+import { errorEvent, usageEvent } from './events.ts';
 import { fetchWithRetry } from './retry.ts';
-import { readCompletion, type Completion, type ToolCall } from './stream.ts';
+import { readCompletion, type Completion } from './stream.ts';
+import { runTool, toolDefinitions } from './tool-run.ts';
+import { Transcript, type History } from './transcript.ts';
 import {
   createSessionId, fileAsDataUrl, gatewayHeaders, reasoningKeyFor, requestShape, toWire, userContent,
   type ReasoningKey,
 } from './wire.ts';
 
-export interface OpenAICompatConfig {
-  /** 例: https://api.openai.com/v1 (末尾に / を付けない) */
-  baseUrl: string,
-  apiKey: string,
-  /** 例: gpt-4o-mini */
-  model: string,
-  /**
-   * コンテキストウィンドウ (トークン)。auto-compact の予算はこの 75%。
-   * 未指定ならモデルカタログ (`model-meta.ts`) から引き、それも無ければ 128k を仮定する
-   */
-  contextWindowTokens?: number,
-}
-
-/**
- * 1 つのツール出力を履歴に積む上限 (文字)。compact はリクエストの前にしか走らないので、
- * 1 ラウンドで積む量を抑えないと、窓を超えて 400 になる (実測: 1M のモデルに 1,885,392 トークン)。
- */
-const MAX_TOOL_RESULT_CHARS = 50_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
 export class OpenAICompatChat implements ChatSession {
@@ -80,7 +70,9 @@ export class OpenAICompatChat implements ChatSession {
     });
     this.#compactor = new Compactor(this.#transcript, {
       budget: budgetFor(config),
-      summarize: (old, previous) => this.#summarize(old, previous),
+      summarize: (old, previous) => requestSummary(this.#client, {
+        model: config.model, messages: this.#wire(old), previous, timeoutMs: REQUEST_TIMEOUT_MS,
+      }),
     });
   }
 
@@ -118,33 +110,8 @@ export class OpenAICompatChat implements ChatSession {
     });
   }
 
-  /** 古い履歴を 1 通のメモに圧縮する。前回のメモがあれば更新させる (ツールは渡さない) */
-  async #summarize(old: History, previous: string | undefined): Promise<string> {
-    const response = await this.#client.chat.completions.create({
-      model: this.#config.model,
-      messages: [
-        ...this.#wire(old),
-        {
-          role: 'user',
-          content: (previous !== undefined ? `<conversation_checkpoint>\n${previous}\n</conversation_checkpoint>\n\n` : '')
-            + COMPACT_INSTRUCTION
-            + (previous !== undefined ? COMPACT_UPDATE_INSTRUCTION : ''),
-        },
-      ],
-      stream: false,
-    }, { timeout: REQUEST_TIMEOUT_MS });
-    return response.choices?.[0]?.message?.content ?? '';
-  }
-
   #error(code: unknown, what: string, err: unknown): AIEvent {
-    const reason = err instanceof Error ? err.message : String(err);
-    return {
-      type: 'error',
-      code: String(code),
-      message: `${what}: ${reason.slice(0, 500)}`,
-      trace: { id: '-', url: `${this.#config.baseUrl}/chat/completions` },
-      threadId: this.id,
-    };
+    return errorEvent({ code, what, err, baseUrl: this.#config.baseUrl, sessionId: this.id });
   }
 
   /**
@@ -156,9 +123,7 @@ export class OpenAICompatChat implements ChatSession {
 
     const messages = this.#wire(this.#transcript.messages);
     // MCP のサーバーは再接続でツールが増減するので、毎リクエストで引き直す
-    const definitions = this.#tools === undefined
-      ? []
-      : typeof this.#tools.definitions === 'function' ? this.#tools.definitions() : this.#tools.definitions;
+    const definitions = toolDefinitions(this.#tools);
 
     let stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>;
     try {
@@ -204,83 +169,15 @@ export class OpenAICompatChat implements ChatSession {
 
     if (calls.length > 0) {
       // アシスタントのツール呼び出しを履歴に積み、その結果を必ず対にして積む
-      this.#transcript.messages.push({
-        role: 'assistant',
-        content: text || null,
-        reasoning,
-        tool_calls: calls.map(c => ({
-          id: c.id,
-          type: 'function' as const,
-          function: { name: c.name, arguments: c.arguments || '{}' },
-        })),
-      });
-      for (const call of calls) yield* this.#runTool(call, context);
+      this.#transcript.pushToolCalls(text, reasoning, calls);
+      const run = { tools: this.#tools, context, sessionId: this.id, transcript: this.#transcript };
+      for (const call of calls) yield* runTool(call, run);
       return true;
     }
+    this.#transcript.endTurn(text, reasoning, completion.finishReason);
 
-    if (text.trim() !== '') {
-      this.#transcript.messages.push({ role: 'assistant', content: text, reasoning });
-    } else if (completion.finishReason === 'tool_calls') {
-      // finish_reason だけ tool_calls で中身が空のケース。ユーザーの発言は残す
-      // (空の assistant は送信時に wire.ts が落とす)
-      this.#transcript.messages.push({ role: 'assistant', content: null, reasoning });
-    } else if (!this.#transcript.ranTool) {
-      // 空応答。ツールを実行したターンは、その呼び出しと結果を残す (次のリクエストで
-      // モデルが「何を調べたか」を失う)。何も起きていないターンだけ巻き戻す
-      this.#transcript.rollback();
-    }
-
-    if (usage !== undefined) {
-      yield {
-        type: 'usage',
-        usage: {
-          inputTokens: usage.prompt_tokens ?? 0,
-          outputTokens: usage.completion_tokens ?? 0,
-          cachedInputTokens: usage.prompt_tokens_details?.cached_tokens,
-        },
-      };
-    }
+    if (usage !== undefined) yield usageEvent(usage);
     yield { type: 'done', messageIds: [this.id] };
     return false;
-  }
-
-  /** ツールを 1 つ実行し、結果を履歴に積む */
-  async *#runTool(call: ToolCall, context: ToolContext | undefined): AsyncGenerator<AIEvent> {
-    let args: Record<string, unknown> = {};
-    try {
-      args = JSON.parse(call.arguments || '{}');
-    } catch {
-      // 引数が壊れている場合は空で実行
-    }
-    // $explain は進捗表示用。ツールには渡さない
-    const explain = typeof args['$explain'] === 'string' ? args['$explain'] : undefined;
-    delete args['$explain'];
-
-    yield {
-      type: 'tool-call-detail',
-      data: { name: call.name, description: explain ?? '', groupId: this.id },
-    };
-
-    let result: [true, unknown] | [false, { error: string }];
-    try {
-      result = this.#tools !== undefined
-        ? await this.#tools.execute(call.name, args, context)
-        : [false, { error: 'ツールが利用できません' }];
-    } catch (err) {
-      // 例外をここで止める。外に漏らすと assistant(tool_calls) だけが履歴に残り、
-      // 以降のリクエストが「tool の応答が無い」で 400 になる
-      result = [false, { error: err instanceof Error ? err.message : String(err) }];
-    }
-
-    yield {
-      type: 'tool-result',
-      data: { name: call.name, ok: result[0], value: result[0] ? undefined : result[1] },
-    };
-
-    // JSON.stringify(undefined) は undefined になり、content の無い tool メッセージになる
-    const raw = JSON.stringify(result[1]) ?? 'null';
-    this.#transcript.pushToolResult(call.id, raw.length > MAX_TOOL_RESULT_CHARS
-      ? `${raw.slice(0, MAX_TOOL_RESULT_CHARS)}\n…[ツール出力が長いため ${(raw.length - MAX_TOOL_RESULT_CHARS).toLocaleString()} 文字を省略しました]`
-      : raw);
   }
 }

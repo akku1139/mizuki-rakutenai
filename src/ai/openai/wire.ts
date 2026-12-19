@@ -7,7 +7,7 @@
 
 import type OpenAI from 'openai';
 import type { ChatContents, ChatFile } from '../types.ts';
-import type { History } from './compact.ts';
+import type { History } from './transcript.ts';
 
 type Message = OpenAI.Chat.ChatCompletionMessageParam;
 
