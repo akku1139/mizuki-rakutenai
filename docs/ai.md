@@ -13,18 +13,26 @@
 | `providers.ts` | プロバイダの選択と、会話セッションの作成 |
 | `rakuten.ts` | RakutenAI のアダプタ |
 | `openai/session.ts` | OpenAI 互換 API のアダプタ (会話の進め方、ツール呼び出しのループ) |
+| `openai/transcript.ts` | 会話の履歴と、その不変条件 (巻き戻し、ツール呼び出しと結果の対応) |
+| `openai/tool-run.ts` | モデルが呼んだツールを 1 つ実行して、結果を履歴に積む |
+| `openai/events.ts`、`openai/config.ts` | エラーとトークン数のイベント、接続先の設定の型 |
 | `openai/wire.ts` | プロバイダごとの癖を吸収する層 (送る直前の正規化、思考過程のフィールド、添付の変換) |
 | `openai/stream.ts` | ストリームを読んで 1 回分の応答に組み立てる |
-| `openai/compactor.ts` | 履歴 (巻き戻し) と、履歴を予算に収める処理 |
-| `openai/compact.ts` | compact が使う計算と文面 (トークンの推定、切ってよい位置、要約の指示) |
-| `openai/model-meta.ts` | モデルカタログからコンテキストウィンドウを引く |
+| `openai/compact/mod.ts` | 履歴を予算に収める処理 (削る → 要約 → 破棄の順番) |
+| `openai/compact/budget.ts` | 予算 (コンテキストウィンドウの 75%) の決め方 |
+| `openai/compact/prune.ts`、`cuts.ts` | 古いツール出力を削る処理、履歴を切る位置 |
+| `openai/compact/tokens.ts` | トークンの推定と、切ってよい位置 |
+| `openai/compact/prompt.ts`、`summarize.ts` | 要約の指示の文面と、要約のリクエスト |
+| `openai/model-meta.ts`、`openai/model-db.ts` | モデルカタログ (プロバイダの `/models` と models.dev) からコンテキストウィンドウを引く |
 | `openai/retry.ts` | 失敗したリクエストの再試行 |
 | `tools/mod.ts` | ツールの登録、OpenAI 形式への変換、実行 |
 | `tools/messages.ts` | `fetch_message` / `fetch_messages_history` |
-| `tools/search.ts`、`tools/search-query.ts` | `search_messages` と、検索クエリの解釈 |
+| `tools/search/mod.ts` | `search_messages` (下の部品を順番に呼ぶ) |
+| `tools/search/parse.ts`、`filters.ts`、`tokens.ts`、`when.ts`、`describe.ts`、`types.ts` | 検索クエリの解釈 |
+| `tools/search/targets.ts`、`authors.ts`、`api.ts`、`result.ts` | 探すチャンネル、`from:` の解決、検索 API、結果の形 |
 | `tools/web.ts` | `wikipedia_search` / `wikipedia_read` / `read_web` / `search_web` |
 | `tools/mcp.ts` | MCP のツールをモデルに見せる (`search_tools` / `run_tool`) |
-| `tools/discord.ts`、`tools/types.ts` | ツールが共通で使うもの (チャンネルの解決、読んでよいかの判定、型) |
+| `tools/discord.ts`、`tools/channels.ts`、`tools/types.ts` | ツールが共通で使うもの (URL の解釈、読んでよいかの判定、チャンネルの解決、型) |
 | `prompt.ts` | システムプロンプト (瑞稀のキャラクター設定) |
 | `context.ts` | チャンネルの直近メッセージをモデルに渡すテキストに整形 |
 | `embeds.ts` | embed・添付ファイル・転送されたメッセージをテキストにし、embed の画像の URL を集める |
@@ -253,7 +261,7 @@ pages はサーバーごとの Notion データベースに置き、bot は起�
 ## 会話履歴の auto-compact
 
 履歴は件数ではなく**トークン数**で管理します。コンテキストウィンドウの 75% を使ったら
-(`src/ai/openai/compactor.ts`、teapot の compact の移植)、毎リクエストの前に次のように圧縮します。
+(`src/ai/openai/compact/`、teapot の compact の移植)、毎リクエストの前に次のように圧縮します。
 
 1. **古いツール出力を削る** — 直近 (予算と同じだけのトークン) より前の `tool` メッセージのうち、
    3,000 文字を超えるものを頭 400 文字 + `…[pruned N bytes of <ツール名> output]` に置き換える。
@@ -276,7 +284,7 @@ pages はサーバーごとの Notion データベースに置き、bot は起�
 - ツールを大量に呼ぶターンは 1 回で窓を食い潰すので、判断はターンの開始時ではなく
   **リクエストのたび**に行います。
 
-コンテキストウィンドウは次の順で決めます (`src/ai/openai/model-meta.ts`、teapot の移植)。
+コンテキストウィンドウは次の順で決めます (`src/ai/openai/model-meta.ts` と `model-db.ts`、teapot の移植)。
 
 1. 設定 `ai.contextWindowTokens` / `ai.openaiProfiles.<名前>.contextWindowTokens`
 2. **モデルカタログ** — プロバイダの `GET /models` の `context_length`、無ければ
@@ -324,7 +332,8 @@ API が 400 を返してそのセッションは捨てられます** (小さい�
 ## MCP ツール
 
 `data/config.json` の `mcpServers` でつないだ MCP サーバーのツールを、モデルから使えるようにします
-(`src/mcp/client.ts` / `src/mcp/registry.ts` / `src/mcp/oauth.ts`、モデルへの見せ方は `src/ai/tools/mcp.ts`)。
+(接続は `src/mcp/client.ts`、結果の読み方は `result.ts`、接続管理は `registry.ts`、OAuth は `authorize.ts` / `oauth.ts`、
+モデルへの見せ方は `src/ai/tools/mcp.ts`)。
 実装は teapot のクライアントの移植です。
 
 - ツールが 20 個以下なら、そのまま `mcp__<サーバー名>__<ツール名>` として並べます

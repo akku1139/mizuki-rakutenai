@@ -28,21 +28,64 @@ src/json-file.ts  ./data に置く JSON ファイルの読み書き (JsonFile)
 src/ai/           AI アシスタント
   mod.ts            入口 (反応する条件)。commands / sessions / input / reply をつなぐ
   agent.ts          モデルの回し方 (Discord の応答とジョブで共通)
-  openai/           OpenAI 互換 API (session = 会話のループ、wire = プロバイダの癖、
-                    compactor = 履歴を予算に収める、retry = 再試行)
-  tools/            モデルから呼べるツール
-src/mcp/          MCP サーバーへの接続 (client)、接続管理 (registry)、OAuth (oauth)
+  openai/           OpenAI 互換 API (session = 会話のループ、transcript = 履歴と不変条件、
+                    wire = プロバイダの癖、compact/ = 履歴を予算に収める、retry = 再試行)
+  tools/            モデルから呼べるツール (search/ = メッセージ検索)
+src/mcp/          MCP サーバーへの接続 (client)、結果の読み方 (result)、接続管理 (registry)、
+                  OAuth (authorize / oauth)
 src/memory/       記憶
 src/admin/        管理パネル
 src/jobs/         バックグラウンドジョブ
 src/fluxsync/     Discord ⇔ Fluxer のチャンネル同期 (mod = 方向によらない転送の流れ、
-                  sides = プラットフォームごとの出し方、state = 同期設定)
+                  sides = Side の形、side-discord / side-fluxer = それぞれの出し方、state = 同期設定)
 src/logging/      サーバーログ用 webhook
 src/anka.ts, src/miq.ts   個別機能
 tests/            node:test
 emojisync.ts, purge.ts   単発スクリプト
 docs/             機能ごとの仕様 (ai.md が AI の一次資料)
 ```
+
+## どこを直すか
+
+直したいことから、見るファイルと回すテストを引きます。**まずここで当たりを付けて、そのファイルと
+先頭のコメントを読んでください** (各ファイルの先頭に、役割と守ることが書いてあります)。
+
+| 直したいこと | 見るファイル | 回すテスト |
+|---|---|---|
+| AI が反応する条件、BAN | `src/ai/mod.ts` | `tests/ai-handler.test.ts` |
+| メンションで呼ぶコマンド | `src/ai/commands.ts` | `tests/ai-handler.test.ts` |
+| モデルに渡す入力 (文脈、返信先、添付) | `src/ai/input.ts`、`context.ts`、`embeds.ts` | `tests/ai-context.test.ts`、`tests/ai-embeds.test.ts` |
+| 返信の出し方 (分割、進捗、フッター) | `src/ai/reply.ts`、`src/utils.ts` | `tests/ai-handler.test.ts`、`tests/utils.test.ts` |
+| システムプロンプト | `src/ai/prompt.ts` | `tests/ai-handler.test.ts` |
+| プロバイダを足す | `src/ai/providers.ts`、`src/ai/types.ts` | `tests/ai-prefs.test.ts` |
+| ツールを足す・直す | `src/ai/tools/<ツール>.ts`、登録は `tools/mod.ts` | `tests/ai-tools.test.ts` |
+| 検索の条件 (`from:` など) | `src/ai/tools/search/filters.ts` | `tests/search-query.test.ts` |
+| 検索 API の呼び方、結果の形 | `src/ai/tools/search/api.ts`、`result.ts` | `tests/search-query.test.ts` |
+| プロバイダが 400 を返す (送る形) | `src/ai/openai/wire.ts` | `tests/openai-chat.test.ts`、`tests/openai-history.test.ts` |
+| 再試行 (429、5xx) | `src/ai/openai/retry.ts` | `tests/openai-retry.test.ts` |
+| 履歴の不変条件 | `src/ai/openai/transcript.ts`、`tool-run.ts` | `tests/openai-history.test.ts` |
+| 履歴の圧縮 (auto-compact) | `src/ai/openai/compact/` | `tests/openai-compact.test.ts` |
+| コンテキストウィンドウの決め方 | `src/ai/openai/model-meta.ts`、`model-db.ts`、`compact/budget.ts` | `tests/model-meta.test.ts` |
+| MCP のツール結果の読み方 | `src/mcp/result.ts` | `tests/mcp-result.test.ts` |
+| MCP の接続、OAuth | `src/mcp/registry.ts`、`authorize.ts`、`oauth.ts` | `tests/admin.test.ts` |
+| 管理パネルの API | `src/admin/routes.ts` (ハンドラは `channels.ts`、`mcp.ts`) | `tests/admin.test.ts` |
+| バックグラウンドジョブ | `src/jobs/mod.ts` (待ち行列)、`run.ts` (実行) | `tests/jobs.test.ts` |
+| チャンネル同期 | `src/fluxsync/mod.ts` (流れ)、`side-discord.ts`、`side-fluxer.ts` | `tests/fluxsync.test.ts` |
+| サーバーログ、安価 | `src/logging/mod.ts`、`src/anka.ts` | `tests/features.test.ts` |
+| 記憶 | `src/memory/` | `tests/memory.test.ts` |
+| 設定の項目を足す | `src/config.ts` (`Config` と `settings`) | `pnpm typecheck` |
+
+## ファイルの大きさ
+
+小さいモデルでも 1 ファイルを丸ごと読んで直せるように、ファイルを小さく保ちます。
+
+- **ソースは 1 ファイル 200 行まで、テストは 350 行まで** (`tests/file-size.test.ts` が見ています)。
+  超えたら、行を詰めるのではなく、役割ごとに別のファイルへ分けます。
+- 1 ファイル 1 役割。ファイルの先頭の `///` コメントに、役割と、守らなければいけないことを書きます。
+  分けたときは、分ける前のコメントを新しいファイルに引き継いでください (理由が消えると、次に壊します)。
+- 別のファイルの中身を再 export しません。使う側が、定義してあるファイルから直接 import します
+  (どこに書いてあるかを import から辿れるように)。
+- ディレクトリの入口は `mod.ts` です。入口は部品を順番に呼ぶだけにして、細かい処理は部品のファイルに置きます。
 
 - 機能は `setupXxx()` で自分のイベントハンドラを登録します。`index.ts` はそれを呼ぶだけです。
 - イベントハンドラは、失敗をその場で受けてログに残します (`void handler().catch(...)`)。
@@ -55,11 +98,12 @@ docs/             機能ごとの仕様 (ai.md が AI の一次資料)
   `provider-event` にまとめます (`src/ai/rakuten.ts`)。
 - メンションで呼ぶコマンドは `Command` を定義して `commands` (`src/ai/commands.ts`) に並べます。
 - fluxsync の転送は `from` 側 → `to` 側の形で 1 回だけ書きます (`src/fluxsync/mod.ts`)。Discord と Fluxer の
-  違い (webhook の叩き方、本文の作り方) は `Side` (`sides.ts`) に置き、`mod.ts` に分岐を足さないでください。
+  違い (webhook の叩き方、本文の作り方) は `Side` (`sides.ts`) の実装 (`side-discord.ts` / `side-fluxer.ts`) に
+  置き、`mod.ts` に分岐を足さないでください。
 - `./data` に JSON を保存するときは `JsonFile` (`src/json-file.ts`) を使います (無い・壊れているファイルは
   空として始める。親ディレクトリは書くときに作る)。`src/config.ts` だけは import 時に同期で読むので別です。
 - AI ツールは `src/ai/tools/` に定義し、`builtinTools` (`tools/mod.ts`) に登録します。`$explain` 引数は
-  `toOpenAITools` が自動で足し、`src/ai/openai/session.ts` が実行前に取り除いて進捗表示
+  `toOpenAITools` が自動で足し、`src/ai/openai/tool-run.ts` が実行前に取り除いて進捗表示
   (`tool-call-detail`) に使います。ツールの `execute` には渡ってこないので、スキーマにも書かないでください。
 - ツールには `ToolContext` が渡ります。話しかけてきたメッセージ (`msg`) はジョブには無いので、
   メッセージが要るツールは `hasMessage` で確かめて `NEEDS_MESSAGE` を返します。
@@ -118,19 +162,19 @@ docs/             機能ごとの仕様 (ai.md が AI の一次資料)
   `toWire` で各プロバイダが受け付ける形に直します (空の assistant を落とす、`content: null` を省く、
   対応の切れた `tool` を落とす、思考過程のフィールド名)。新しい癖に当たったら、会話のループ
   (`session.ts`) ではなくここに足してください。
-- **会話履歴の不変条件** (`src/ai/openai/compactor.ts` の `Transcript`): 履歴の先頭は必ず `user` メッセージ。
+- **会話履歴の不変条件** (`src/ai/openai/transcript.ts` の `Transcript`): 履歴の先頭は必ず `user` メッセージ。
   ツール呼び出しとその結果の間で切らない (`assistant` の `tool_calls` には必ず対応する `tool`
   メッセージを積む。ツールが例外を投げてもエラーを `tool` 本文にして積む)。
   ツールが何もしていないターンが空応答で終わったときだけ、ターンの前まで巻き戻す (`rollback`)。
   `tests/openai-history.test.ts` が守っています。
-- **履歴はトークン数で auto-compact する** (`src/ai/openai/compactor.ts`)。コンテキストウィンドウの
+- **履歴はトークン数で auto-compact する** (`src/ai/openai/compact/`)。コンテキストウィンドウの
   75% で古い方を要約 1 通に置き換え、直近 15,000 トークンは生で残します。件数で切る旧実装は
   廃止しました (ツールを多用する 1 ターンで 80 メッセージを超え、前のターンが丸ごと消えるため)。
   切れ目が `tool_calls` と `tool` の間にならないよう `safeCutPoint` を通すこと。
-  順番は teapot と同じで、**まず古いツール出力を削り** (`#pruneOldToolResults`)、収まらなければ
+  順番は teapot と同じで、**まず古いツール出力を削り** (`compact/prune.ts`)、収まらなければ
   要約、要約が駄目でも破棄して必ず予算に収める (縮めないと 400 でセッションごと捨てられる)。
   保護範囲はトークンで数える (文字数で数えると日本語では全履歴が保護範囲に入って削れない)。
-- **コンテキストウィンドウはモデルカタログから引く** (`src/ai/openai/model-meta.ts`、teapot の移植)。
+- **コンテキストウィンドウはモデルカタログから引く** (`src/ai/openai/model-meta.ts` と `model-db.ts`、teapot の移植)。
   設定 > プロバイダの `/models` の `context_length` > models.dev の `limit.context` > 128k の順。
   カタログはホストで引き、値はプロバイダ優先・models.dev は穴埋め (両方欠けることがある)。
 - **システムプロンプトは `src/ai/prompt.ts`**。セッション生成時に 1 回だけ組み立てる
@@ -145,14 +189,14 @@ docs/             機能ごとの仕様 (ai.md が AI の一次資料)
   (エラーでセッションが作り直された瞬間に接続が切れていると、そのセッションは以後ずっと無し)。
   MCP のツールは `src/ai/tools/mcp.ts` の 1 か所だけで足します。20 個を超えたら `search_tools` /
   `run_tool` の 2 つに畳みます (起動時にまとめて登録する経路は作らないこと。畳んだ意味が無くなる)。
-- **MCP の結果は text だけではない** (`src/mcp/client.ts` の `resultText`)。`resource` /
+- **MCP の結果は text だけではない** (`src/mcp/result.ts` の `resultText`)。`resource` /
   `resource_link` / `image` / `audio` / `structuredContent` をテキストにする。text だけを見ると
   GitHub MCP の `get_file_contents` の中身が消える (実際にこれで読めなかった)。
 - **メッセージ検索は Discord の検索 API** (`search_messages`)。bot でも使える
   (`GET /guilds/{id}/messages/search`、要 `READ_MESSAGE_HISTORY`)。**使えないときはエラーを返す**
   (自前で遡るフォールバックもローカルでの絞り直しもしない — 最新しか見ていないのに網羅したと
   誤解させるため)。`OR` は API 非対応なので語ごとに検索してまとめる。日本語の文は助詞で割る。
-  クエリの解釈は `src/ai/tools/search-query.ts`。
+  クエリの解釈は `src/ai/tools/search/parse.ts` と `filters.ts`。
 - **返信の整形は `src/utils.ts`**: `numberMessageLinks` (Discord のメッセージリンクを
   `[(1)](<url>)` の出典番号に。初出順・同じ URL は同じ番号)、`suppressEmbeds` (URL を `<...>` で
   囲んで embed を止める。コード内は触らない)、`splitLongString` (1500 文字分割。コードブロックは

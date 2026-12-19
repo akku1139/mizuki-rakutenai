@@ -46,11 +46,15 @@ start.sh            本番用の起動ループ
 - メンションで呼ぶコマンド (`clear` など) は、`Command` (反応するパターンと処理) を `src/ai/commands.ts` の
   `commands` に並べます。
 - チャンネル同期の転送は、方向によらない形 (`from` 側で起きたことを `to` 側に反映する) で
-  `src/fluxsync/mod.ts` に 1 回だけ書きます。Discord と Fluxer の違いは `Side` (`sides.ts`) が持ちます。
+  `src/fluxsync/mod.ts` に 1 回だけ書きます。Discord と Fluxer の違いは `Side` (`sides.ts`) の実装
+  (`side-discord.ts` / `side-fluxer.ts`) が持ちます。
 - `./data` に置く JSON は `JsonFile` (`src/json-file.ts`) で読み書きします。無い・壊れているファイルは
   空として始め、親ディレクトリは書くときに作ります。`src/config.ts` は import 時に同期で読むので使いません。
 - OpenAI 互換 API のプロバイダごとの癖 (送るメッセージの形、思考過程のフィールド) は
   `src/ai/openai/wire.ts` に集めます。会話のループ (`session.ts`) には書きません。
+- ファイルは小さく保ちます (ソースは 200 行まで、テストは 350 行まで。`tests/file-size.test.ts` が見ます)。
+  1 ファイル 1 役割にし、先頭のコメントに役割と守ることを書きます。超えたら役割ごとに分けます。
+  直したいことから見るファイルを引く表は `AGENTS.md` の「どこを直すか」にあります。
 
 ## ハードコードされた値
 
@@ -98,6 +102,7 @@ pnpm typecheck   # tsc --noEmit
 | `tests/jobs.test.ts` | バックグラウンドジョブ (Discord に送らない実行・エラー・中断) |
 | `tests/fluxsync.test.ts` | チャンネル同期 (投稿・編集・削除の転送、転送しないもの、失敗時) |
 | `tests/features.test.ts` | サーバーログと安価 |
+| `tests/file-size.test.ts` | ファイルの行数の上限と、SPDX ヘッダー |
 | `tests/utils.test.ts` | 返信の整形 (分割、メッセージリンク、embed の抑止) |
 
 GitHub Actions (`.github/workflows/ci.yml`) で、main への push と PR のたびに両方を実行します。
