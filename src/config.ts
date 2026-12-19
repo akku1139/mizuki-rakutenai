@@ -163,14 +163,3 @@ export const settings = {
     },
   },
 };
-
-/** ネストしたキーを取り出す。無ければ fallback (書き換えが済むまでの互換用) */
-export const get = (obj: Config, path: string, fallback?: any): any => {
-  const parts = path.split('.');
-  let cur: any = obj;
-  for (const p of parts) {
-    if (cur == null || typeof cur !== 'object') return fallback;
-    cur = cur[p];
-  }
-  return cur === undefined ? fallback : cur;
-};

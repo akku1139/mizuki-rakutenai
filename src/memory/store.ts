@@ -55,10 +55,11 @@ export const newFactId = (): string => `m_${createHash('sha1').update(crypto.ran
 
 const normalize = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
-/** 同じ事実かどうか (空白・句読点の揺れを吸収) */
+const withoutPunctuation = (text: string): string => normalize(text).replace(/[。、．，!！?？]/g, '');
+
+/** 同じ事実かどうか (空白・句読点・大文字小文字の揺れを吸収) */
 const sameText = (a: string, b: string): boolean =>
-  normalize(a).replace(/[。、．，!！?？]/g, '') === normalize(b).replace(/[。、．!！?？]/g, '') ||
-  normalize(a).toLowerCase() === normalize(b).toLowerCase();
+  withoutPunctuation(a) === withoutPunctuation(b) || normalize(a).toLowerCase() === normalize(b).toLowerCase();
 
 export const loadMemory = async (guildId: string): Promise<GuildMemory> => {
   const hit = cache.get(guildId);

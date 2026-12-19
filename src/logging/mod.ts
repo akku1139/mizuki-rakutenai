@@ -1,32 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from '../log.ts';
 
 /// Posts message/member events to log webhooks (Discord and Fluxer).
 
-import { WebhookClient, type Client } from 'discord.js';
-import process from 'node:process';
-import { discord, fluxer } from '../clients.ts';
-import { config, get } from '../config.ts';
+import { WebhookClient, type APIEmbed, type Client } from 'discord.js';
+import { discord, fluxer, fluxerRest } from '../clients.ts';
+import { settings } from '../config.ts';
+import { error, warn } from '../log.ts';
 
 interface LogConfig {
   client: Client,
   guildId: string,
   webhook: WebhookClient,
   footerText: string,
-  doNotCheckBot: boolean,
+  /** true ならボットの発言の削除・編集は記録しない */
+  ignoreBots: boolean,
 }
-
-const logwh = new WebhookClient({ url: get(config, 'discord.logWebhookUrl', process.env['DISCORD_LOG_WEBHOOK'])! });
-const evexID = get(config, 'discord.guildId', '1255359848644608035');
-const evexIDFluxer = get(config, 'fluxer.guildId', '1493971310876907609');
-
-const logwhFluxer = new WebhookClient({ id: get(config, 'fluxer.logWebhookId', process.env['FLUXER_LOG_WEBHOOK_ID'])!, token: get(config, 'fluxer.logWebhookToken', process.env['FLUXER_LOG_WEBHOOK_TOKEN'])! }, {
-  rest: {
-     api: 'https://api.fluxer.app',
-     version: '1',
-     cdn: 'https://fluxerusercontent.com'
-   },
-});
 
 /** Discord embed color numbers are shared with Fluxer as-is. */
 const COLORS = {
@@ -46,89 +34,94 @@ const codeField = (text: string | null): string => '```md\n' + truncate(text ?? 
 /** The author is unknown when the message was not cached. */
 const userMention = (u: { id: string } | null | undefined): string => u ? `<@${u.id}>` : 'unknown user';
 
-export const setupLogging = ({ client, guildId, webhook, footerText, doNotCheckBot }: LogConfig): void => {
-  const sendLog = async (embed: Record<string, unknown>): Promise<void> => {
-    await webhook.send({ embeds: [embed] });
+/** メッセージの投稿者 (キャッシュに無いと分からない) */
+interface Author {
+  author: { id: string, username: string, bot: boolean, avatarURL(): string | null } | null,
+  member: { avatarURL(): string | null } | null,
+}
+
+export const setupLogging = ({ client, guildId, webhook, footerText, ignoreBots }: LogConfig): void => {
+  /** ログを 1 件送る。送れなくても bot は止めない */
+  const sendLog = (embed: APIEmbed): void => {
+    void webhook.send({
+      embeds: [{ ...embed, footer: { text: footerText }, timestamp: new Date().toISOString() }],
+    }).catch(e => error('logging: failed to send a log:', e));
   };
 
-  client.on('messageDelete', async m => {
-    if (m.guildId !== guildId || (m.author?.bot && doNotCheckBot)) return;
-    await sendLog({
+  const authorOf = ({ author, member }: Author): APIEmbed['author'] => ({
+    name: author?.username ?? 'unknown user',
+    icon_url: member?.avatarURL() ?? author?.avatarURL() ?? undefined,
+  });
+
+  const skipped = (m: { guildId: string | null, author: { bot: boolean } | null }): boolean =>
+    m.guildId !== guildId || (m.author?.bot === true && ignoreBots);
+
+  client.on('messageDelete', m => {
+    if (skipped(m)) return;
+    sendLog({
       description: `:wastebasket: **Message sent by ${userMention(m.author)} deleted in <#${m.channelId}>.**\n${truncate(m.content ?? '', 3900)}`,
-      footer: {
-        text: footerText,
-      },
-      author: {
-        name: m.author?.username ?? 'unknown user',
-        icon_url: m.member?.avatarURL() ?? m.author?.avatarURL() ?? undefined,
-      },
-      timestamp: new Date().toISOString(),
+      author: authorOf(m),
       color: COLORS.delete,
     });
   });
 
-  client.on('messageUpdate', async (o, n) => {
-    if (o.guildId !== guildId || o.author?.id === webhook.id || o.content === n.content || (o.author?.bot && doNotCheckBot)) return;
-    await sendLog({
+  client.on('messageUpdate', (o, n) => {
+    // webhook 自身の投稿と、本文が変わっていない更新 (embed の展開など) は記録しない
+    if (skipped(o) || o.author?.id === webhook.id || o.content === n.content) return;
+    sendLog({
       description: `:pencil2: **Message sent by ${userMention(o.author)} edited in <#${o.channelId}>.**  [Jump to Message](${o.url})`,
-      footer: {
-        text: footerText,
-      },
-      author: {
-        name: o.author?.username ?? 'unknown user',
-        icon_url: o.member?.avatarURL() ?? o.author?.avatarURL() ?? undefined,
-      },
-      timestamp: new Date().toISOString(),
+      author: authorOf(o),
       color: COLORS.edit,
       fields: [
-        {
-          name: "**Old**",
-          value: codeField(o.content),
-          inline: false,
-        },
-        {
-          name: "**New**",
-          value: codeField(n.content),
-          inline: false,
-        }
+        { name: '**Old**', value: codeField(o.content), inline: false },
+        { name: '**New**', value: codeField(n.content), inline: false },
       ],
     });
   });
 
-  client.on('guildMemberAdd', async m => {
-    if (m.guild.id !== guildId) return;
-    await sendLog({
-      description: `:airplane_arriving: <@${m.user.id}> joined ${footerText}`,
-      footer: {
-        text: footerText,
-      },
-      author: {
-        name: `${m.user.displayName} (${m.user.username})`,
-        icon_url: m.user.avatarURL() ?? undefined,
-      },
-      timestamp: new Date().toISOString(),
-      color: COLORS.join,
+  const memberLog = (event: 'guildMemberAdd' | 'guildMemberRemove', text: (userId: string) => string, color: number): void => {
+    client.on(event, m => {
+      if (m.guild.id !== guildId) return;
+      sendLog({
+        description: text(m.user.id),
+        author: {
+          name: `${m.user.displayName} (${m.user.username})`,
+          icon_url: m.user.avatarURL() ?? undefined,
+        },
+        color,
+      });
     });
-  });
-
-  client.on('guildMemberRemove', async m => {
-    if (m.guild.id !== guildId) return;
-    await sendLog({
-      description: `:airplane_departure: <@${m.user.id}> left ${footerText}`,
-      footer: {
-        text: footerText,
-      },
-      author: {
-        name: `${m.user.displayName} (${m.user.username})`,
-        icon_url: m.user.avatarURL() ?? undefined,
-      },
-      timestamp: new Date().toISOString(),
-      color: COLORS.leave,
-    });
-  });
+  };
+  memberLog('guildMemberAdd', id => `:airplane_arriving: <@${id}> joined ${footerText}`, COLORS.join);
+  memberLog('guildMemberRemove', id => `:airplane_departure: <@${id}> left ${footerText}`, COLORS.leave);
 };
 
 export const setupAllLogging = (): void => {
-  setupLogging({ client: discord, guildId: evexID, webhook: logwh, footerText: 'Evex Developers', doNotCheckBot: true });
-  setupLogging({ client: fluxer, guildId: evexIDFluxer, webhook: logwhFluxer, footerText: 'Evex Developers@Fluxer.app', doNotCheckBot: false });
+  // webhook が設定されていないプラットフォームは、ログを出さずに動かす
+  const discordUrl = settings.discord.logWebhookUrl();
+  if (discordUrl) {
+    setupLogging({
+      client: discord,
+      guildId: settings.discord.guildId(),
+      webhook: new WebhookClient({ url: discordUrl }),
+      footerText: 'Evex Developers',
+      ignoreBots: true,
+    });
+  } else {
+    warn('logging: Discord のログ用 webhook が設定されていません (DISCORD_LOG_WEBHOOK)');
+  }
+
+  const id = settings.fluxer.logWebhookId();
+  const token = settings.fluxer.logWebhookToken();
+  if (id && token) {
+    setupLogging({
+      client: fluxer,
+      guildId: settings.fluxer.guildId(),
+      webhook: new WebhookClient({ id, token }, { rest: fluxerRest }),
+      footerText: 'Evex Developers@Fluxer.app',
+      ignoreBots: false,
+    });
+  } else {
+    warn('logging: Fluxer のログ用 webhook が設定されていません (FLUXER_LOG_WEBHOOK_ID / FLUXER_LOG_WEBHOOK_TOKEN)');
+  }
 };

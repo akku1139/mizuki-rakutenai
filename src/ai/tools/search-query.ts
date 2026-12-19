@@ -3,8 +3,9 @@
 /// メッセージ検索のクエリ。
 ///
 /// Discord の検索と同じ書き方 (`from:` `in:` `mentions:` `has:` `before:` `after:` `pinned:` `-除外`)
-/// に、`OR`・フレーズ・`regex:`・`len:` を足したもの。Discord の検索 API は bot に開放されていないので、
-/// ここで解釈した条件を、取得したメッセージに対して自前で評価する (`matchesQuery`)。
+/// に、`OR`・フレーズ・`regex:`・`len:` を足したもの。ここは書かれた条件を解釈するだけで、
+/// 実際の検索は search.ts が Discord の検索 API に渡して行う
+/// (`regex:` と `len:` は API が解釈しないので、使えなかったことを結果に添える)。
 ///
 ///   レビュー from:たこ has:image after:2026-10-01
 ///   "デプロイ 失敗" -warn in:#dev
@@ -257,16 +258,11 @@ export const parseSearchQuery = (raw: string, now = Date.now()): SearchQuery => 
       pendingOr = false;
       continue;
     }
-    {
-      // 長い日本語の塊は語に割る (API は語の一致で探すため)
-      for (const term of japaneseTerms(text)) {
-        operands.push({ text: term, quoted: false, negated: token.negated, orBefore: pendingOr });
-        pendingOr = false;
-      }
-      continue;
+    // 長い日本語の塊は語に割る (API は語の一致で探すため)
+    for (const term of japaneseTerms(text)) {
+      operands.push({ text: term, quoted: false, negated: token.negated, orBefore: pendingOr });
+      pendingOr = false;
     }
-    operands.push({ text, quoted: token.quoted, negated: token.negated, orBefore: pendingOr });
-    pendingOr = false;
   }
 
   // `a OR b OR c` は 1 つの群にする。否定されたものは群に混ぜず、個別に除外する

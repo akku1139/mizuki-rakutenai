@@ -11,7 +11,7 @@ import { setupAI } from './src/ai/mod.ts';
 import { setupAnka } from './src/anka.ts';
 import { setupFluxSync } from './src/fluxsync/mod.ts';
 import { setupAllLogging } from './src/logging/mod.ts';
-import './src/miq.ts';
+import { setupMiq } from './src/miq.ts';
 
 process.on('unhandledRejection', (reason, promise) => {
   error('unhandledRejection', reason, promise);
@@ -33,6 +33,7 @@ setupAI();
 setupFluxSync();
 setupAllLogging();
 setupAnka();
+setupMiq();
 setupAdmin();
 
 discord.login(settings.discord.token());
