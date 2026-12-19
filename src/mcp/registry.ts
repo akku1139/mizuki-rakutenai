@@ -2,41 +2,17 @@
 
 /// MCP サーバーの接続管理。
 ///
-/// `data/config.json` の `mcpServers` に書かれたサーバーごとに、接続・ツール一覧・状態を持つ。
+/// `data/config.json` の `mcpServers` に書かれたサーバーごとに、接続・ツール一覧・状態を持つ (state.ts)。
 /// 接続は切れることがあるので、ツールを呼ぶときにつながっていなければ、そのサーバーだけつなぎ直す。
+/// OAuth の認可は authorize.ts。
 
 import { config, type McpServerConfig } from '../config.ts';
 import { error } from '../log.ts';
-import { connectMcp, splitToolName, type McpCallResult, type McpConnection, type McpTool, type PendingAuthError } from './client.ts';
-import { FLOW_TIMEOUT_MS, listenForCallback, McpAuthStore, ServerAuth } from './oauth.ts';
-
-type Status = 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled' | 'authorizing';
-
-interface Server {
-  cfg: McpServerConfig,
-  conn?: McpConnection,
-  tools: McpTool[],
-  status: Status,
-  lastError?: string,
-  oauthRequired?: boolean,
-  /** 進行中の接続と、そのときの設定。同じ設定で同時に何度もつなぎに行かないために持つ */
-  connecting?: { cfg: McpServerConfig, done: Promise<void> },
-}
-
-const servers = new Map<string, Server>();
-const auths = new Map<string, ServerAuth>();
-/** 進行中の OAuth フローの、コールバック待ちを閉じる関数 */
-const flows = new Map<string, () => Promise<void>>();
-const store = new McpAuthStore('./data');
-
-const initialStatus = (cfg: McpServerConfig): Status => (cfg.enabled === false ? 'disabled' : 'disconnected');
-
-/** 接続を差し替える。前の接続は閉じる (残すと、つなぎ直すたびに接続が増える) */
-const setConnection = (server: Server, conn: McpConnection | undefined, tools: McpTool[] = []): void => {
-  if (server.conn !== conn) void server.conn?.close();
-  server.conn = conn;
-  server.tools = tools;
-};
+import { connectMcp } from './client.ts';
+import { splitToolName } from './names.ts';
+import { ServerAuth } from './oauth.ts';
+import { auths, initialStatus, messageOf, serverNamed, servers, setConnection, store, type Server } from './state.ts';
+import type { McpCallResult, McpTool } from './types.ts';
 
 /** 設定の一覧を反映する。消えたサーバーと、設定が変わったサーバーの接続は閉じる */
 export const applyMcpConfigs = (configs: McpServerConfig[]): void => {
@@ -68,8 +44,6 @@ const authFor = async (name: string): Promise<ServerAuth> => {
   auths.set(name, auth);
   return auth;
 };
-
-const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const needsAuth = (e: unknown): boolean => {
   const status = (e as { status?: number })?.status;
@@ -112,12 +86,6 @@ const connect = (server: Server): Promise<void> => {
   const clear = (): void => { if (server.connecting === attempt) server.connecting = undefined; };
   attempt.done.then(clear, clear);
   return attempt.done;
-};
-
-const serverNamed = (name: string): Server => {
-  const server = servers.get(name);
-  if (server === undefined) throw new Error(`no such MCP server: ${name}`);
-  return server;
 };
 
 /** 1 つのサーバーにつなぐ (管理パネルの「接続」)。無効にしてあるサーバーでもつなぐ */
@@ -164,66 +132,3 @@ export const getMcpStatus = (): Array<{ name: string, status: string, toolCount:
     lastError: s.lastError,
     oauthRequired: s.oauthRequired,
   }));
-
-/**
- * OAuth の認可を始める。ブラウザで開く URL を返す (認可が要らずにつながったら空文字)。
- *
- * ループバックでコールバックを待ち受け、認可コードが届いたら裏でつなぎ直す。
- * 結果は `getMcpStatus` の状態 (connected / error) に出る。
- */
-export const startMcpOAuth = async (name: string): Promise<{ url: string }> => {
-  const server = serverNamed(name);
-  if (!server.cfg.url) throw new Error('OAuth needs an http(s) url; a stdio server has no authorizer');
-  await flows.get(name)?.().catch(() => {});
-
-  const loop = await listenForCallback();
-  const auth = new ServerAuth(name, loop.redirectUrl, (s, data) => store.set(s, data));
-  auth.hydrate(await store.get(name));
-  auths.set(name, auth);
-  flows.set(name, loop.close);
-  const endFlow = async (): Promise<void> => {
-    await loop.close().catch(() => {});
-    flows.delete(name);
-  };
-
-  server.oauthRequired = true;
-  let pending: McpConnection | undefined;
-  try {
-    // 保存済みのトークンでつながるなら、認可は要らない
-    const conn = await connectMcp(server.cfg, auth);
-    setConnection(server, conn, await conn.tools());
-    server.status = 'connected';
-    server.oauthRequired = false;
-    await endFlow();
-    return { url: '' };
-  } catch (err) {
-    pending = (err as Partial<PendingAuthError>).connection;
-    const url = auth.pendingUrl();
-    if (url === undefined) {
-      auth.abandon();
-      await endFlow();
-      throw new Error(`could not start the authorization flow: ${messageOf(err)}`);
-    }
-    server.status = 'authorizing';
-    // ブラウザでの認可が終わるのを裏で待つ
-    void (async () => {
-      try {
-        const { code, iss } = await loop.wait(FLOW_TIMEOUT_MS);
-        if (pending === undefined) throw new Error('the authorization flow lost its connection');
-        const live = await pending.finishAuth(code, iss ?? auth.expectedIssuer());
-        await pending.close().catch(() => {});
-        setConnection(server, live, await live.tools());
-        server.status = 'connected';
-        server.oauthRequired = false;
-        server.lastError = undefined;
-      } catch (e) {
-        auth.abandon();
-        if (server.status === 'authorizing') server.status = 'error';
-        server.lastError = messageOf(e);
-      } finally {
-        await endFlow();
-      }
-    })();
-    return { url };
-  }
-};

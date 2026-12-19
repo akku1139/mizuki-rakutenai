@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/// MCP サーバーの OAuth (teapot の実装を移植)。
+/// MCP SDK に渡す OAuth プロバイダ (teapot の実装を移植)。
 ///
-/// - `ServerAuth`: MCP SDK に渡す OAuth プロバイダ。クライアント登録・トークン・PKCE の
-///   verifier を持ち、変わるたびに保存する
-/// - `listenForCallback`: 認可コードを受け取るための、ループバックの待ち受け
-/// - `McpAuthStore`: 認可情報の保存先 (`data/mcp-oauth.json`)
+/// クライアント登録・トークン・PKCE の verifier を持ち、変わるたびに保存する。
+/// - 認可コードの待ち受けは oauth-callback.ts
+/// - 保存先は auth-store.ts
+/// - 認可の流れ (どの順で呼ぶか) は authorize.ts
 
 import type {
   OAuthClientMetadata,
@@ -14,25 +14,7 @@ import type {
   StoredOAuthClientInformation,
   StoredOAuthTokens,
 } from '@modelcontextprotocol/client';
-import { createServer } from 'node:http';
-import path from 'node:path';
-import { JsonFile } from '../json-file.ts';
-
-/** サーバーごとに保存する認可情報 */
-export interface StoredAuth {
-  clientId?: string,
-  clientSecret?: string,
-  clientInformation?: Record<string, unknown>,
-  refreshToken?: string,
-  accessToken?: string,
-  expiresAt?: number,
-  codeVerifier?: string,
-  scope?: string,
-  discoveryState?: OAuthDiscoveryState,
-}
-
-/** ブラウザでの認可を待つ時間 */
-export const FLOW_TIMEOUT_MS = 5 * 60_000;
+import type { StoredAuth } from './auth-store.ts';
 
 const isLoopback = (host: string): boolean => host === '127.0.0.1' || host === '::1' || host === 'localhost';
 
@@ -183,108 +165,5 @@ export class ServerAuth implements OAuthClientProvider {
   /** 認可が失敗したので、待つのをやめる */
   abandon(): void {
     this.#authorizeUrl = undefined;
-  }
-}
-
-const escapeHtml = (text: string): string =>
-  text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-
-const page = (title: string, body: string): string =>
-  `<!doctype html><meta charset="utf-8"><title>${escapeHtml(title)}</title>
-<style>body{font:15px system-ui;margin:12vh auto;max-width:34rem;text-align:center;color:#222}
-h1{font-size:1.1rem}p{color:#555}</style>
-<h1>${escapeHtml(title)}</h1><p>${escapeHtml(body)}</p>
-<p>You can close this tab and return to mizuki.</p>`;
-
-export interface CallbackListener {
-  /** 認可サーバーに登録する redirect_uri */
-  redirectUrl: string,
-  /** 認可コードが届くのを待つ */
-  wait(timeoutMs: number): Promise<{ code: string, iss?: string }>,
-  close(): Promise<void>,
-}
-
-/** 空いているループバックのポートで、OAuth のコールバックを 1 回だけ待ち受ける */
-export const listenForCallback = (): Promise<CallbackListener> => new Promise((resolve, reject) => {
-  const server = createServer();
-  const result = Promise.withResolvers<{ code: string, iss?: string }>();
-  // 待つ前に失敗しても、未処理の reject にしない
-  result.promise.catch(() => {});
-  let received = false;
-
-  server.on('request', (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    const code = url.searchParams.get('code');
-    const failure = url.searchParams.get('error');
-    if (failure) {
-      const description = url.searchParams.get('error_description') ?? failure;
-      res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }).end(page('authorization failed', description));
-      result.reject(new Error(`authorization was refused: ${description}`));
-      return;
-    }
-    if (!code) {
-      res.writeHead(404, { 'content-type': 'text/plain' }).end('not the oauth callback');
-      return;
-    }
-    if (received) {
-      res.writeHead(409, { 'content-type': 'text/plain' }).end('already received');
-      return;
-    }
-    received = true;
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page('authorized', 'you can close this tab'));
-    const iss = url.searchParams.get('iss') ?? undefined;
-    result.resolve({ code, ...(iss ? { iss } : {}) });
-  });
-  server.on('error', reject);
-  server.listen(0, '127.0.0.1', () => {
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-      reject(new Error('could not determine the loopback port'));
-      return;
-    }
-    resolve({
-      redirectUrl: `http://127.0.0.1:${address.port}/callback`,
-      wait: timeoutMs => new Promise((res, rej) => {
-        const timer = setTimeout(() => rej(new Error('the authorization page was not completed in time')), timeoutMs);
-        result.promise.then(res, rej).finally(() => clearTimeout(timer));
-      }),
-      close: () => new Promise<void>(done => server.close(() => done())),
-    });
-  });
-});
-
-/** 認可情報をサーバー名ごとに 1 つのファイルへ保存する */
-export class McpAuthStore {
-  readonly #file: JsonFile<Record<string, StoredAuth>>;
-  #cache: Record<string, StoredAuth> | undefined;
-
-  constructor(dir: string) {
-    // トークンが入るので、持ち主だけが読めるように作る
-    this.#file = new JsonFile(path.join(dir, 'mcp-oauth.json'), { pretty: true, mode: 0o600 });
-  }
-
-  async #load(): Promise<Record<string, StoredAuth>> {
-    if (this.#cache !== undefined) return this.#cache;
-    const loaded: Record<string, StoredAuth> = {};
-    // ファイルが無い / 壊れているときは空から始める
-    for (const [name, value] of Object.entries(await this.#file.read() ?? {})) {
-      if (value && typeof value === 'object') loaded[name] = value as StoredAuth;
-    }
-    this.#cache = loaded;
-    return loaded;
-  }
-
-  async get(server: string): Promise<StoredAuth | undefined> {
-    return (await this.#load())[server];
-  }
-
-  async set(server: string, data: StoredAuth): Promise<void> {
-    const all = await this.#load();
-    all[server] = data;
-    try {
-      await this.#file.write(all);
-    } catch {
-      // 保存できなくても接続は続ける (次の起動で認可し直しになる)
-    }
   }
 }
