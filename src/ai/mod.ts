@@ -49,10 +49,27 @@ class RakutenAIChat implements ChatSession {
     mode?: 'USER_INPUT' | 'DEEP_THINK' | 'AI_READ',
     contents: ChatContents,
   }): AsyncGenerator<AIEvent> {
-    yield* this.t.sendMessage({
+    for await (const chunk of this.t.sendMessage({
       mode: message.mode ?? 'USER_INPUT',
       contents: message.contents,
-    } as never);
+    })) {
+      switch (chunk.type) {
+        // SDK だけが持つ種類は、返信に使わないのでまとめて流す
+        case 'event':
+          yield { type: 'provider-event', kind: chunk.type, data: chunk.text };
+          break;
+        case 'annotation':
+        case 'agent-step':
+        case 'unknown':
+          yield { type: 'provider-event', kind: chunk.type, data: chunk.data };
+          break;
+        case 'followup-filters':
+          yield { type: 'provider-event', kind: chunk.type, data: chunk.filters };
+          break;
+        default:
+          yield chunk;
+      }
+    }
   }
 }
 
