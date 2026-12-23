@@ -154,6 +154,7 @@ export class OpenAICompatChat implements ChatSession {
         'X-OpenRouter-Title': 'mizuki-rakutenai',
         'X-OpenRouter-Categories': 'general-chat',
         'x-opencode-session': this.id,
+        'CommandCode-Session-Id': this.id,
       },
     });
     this.#tools = tools;
