@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from './log.ts';
+import { error } from './log.ts';
 
 import { fluxer } from './clients.ts';
 import { config, get } from './config.ts';

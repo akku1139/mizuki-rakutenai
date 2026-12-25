@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from './log.ts';
 
 /// 安価 (>>n anchor) feature.
 
-import { type Message, type OmitPartialGroupDMChannel, type Snowflake } from 'discord.js';
+import { type Message, type Snowflake } from 'discord.js';
 import { discord } from './clients.ts';
 
 const ankas = new Map<Snowflake, { msg: Message, target: number, count: number }>();

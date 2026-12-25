@@ -10,7 +10,7 @@ import { DISCORD_USER_ID, FLUXER_USER_ID } from '../clients.ts';
 import { MEMORY_TOOL_GUIDE } from '../memory/recall.ts';
 import { getMcpTools, getMcpStatus } from './mcp-registry.ts';
 
-export const buildSystemPrompt = async (guild?: Guild | null, provider?: string): Promise<string> => {
+export const buildSystemPrompt = async (_guild?: Guild | null, provider?: string): Promise<string> => {
   const includeMcp = provider !== 'rakutenai';
   const mcpTools = includeMcp ? getMcpTools() : [];
   const connected = getMcpStatus().filter(s => s.status === 'connected');

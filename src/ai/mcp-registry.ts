@@ -3,16 +3,16 @@
 /// MCP サーバーの接続管理とツール呼び出し。
 
 import { config, get } from '../config.ts';
-import { log, error } from '../log.ts';
-import { connectMcp, flattenToolName, splitToolName, type McpConnection, type McpServerConfig, type McpTool } from './mcp.ts';
+import { error } from '../log.ts';
+import { connectMcp, splitToolName, type McpConnection, type McpServerConfig, type McpTool } from './mcp.ts';
 import { McpAuthStore, ServerAuth, listenForCallback, FLOW_TIMEOUT_MS } from './mcp-oauth-manager.ts';
 
 interface State {
   cfg: McpServerConfig;
-  conn?: McpConnection;
+  conn?: McpConnection | undefined;
   tools: McpTool[];
   status: 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled' | 'authorizing';
-  lastError?: string;
+  lastError?: string | undefined;
   oauthRequired?: boolean;
 }
 
@@ -132,7 +132,7 @@ export const callMcpTool = async (flatName: string, args: unknown): Promise<{ ok
   }
 };
 
-export const getMcpStatus = (): Array<{ name: string; status: string; toolCount: number; lastError?: string; oauthRequired?: boolean }> =>
+export const getMcpStatus = (): Array<{ name: string; status: string; toolCount: number; lastError?: string | undefined; oauthRequired?: boolean | undefined }> =>
   [...states.values()].map(s => ({ name: s.cfg.name, status: s.status, toolCount: s.tools.length, lastError: s.lastError, oauthRequired: s.oauthRequired }));
 
 export const startMcpOAuth = async (name: string): Promise<{ url: string }> => {

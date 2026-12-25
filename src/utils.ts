@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from './log.ts';
+import { error } from './log.ts';
 
 /// Small platform-independent helpers.
 
@@ -300,7 +300,7 @@ export const getFileName = (urlString: string): string => {
     const lastSegment = url.pathname.split('/').pop() || '';
 
     // コロン（:）以降が含まれる場合は、それより前を抽出
-    return lastSegment.split(':')[0];
+    return lastSegment.split(':')[0] ?? '';
   } catch (e) {
     error("Invalid URL", e);
     return '';

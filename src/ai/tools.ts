@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from '../log.ts';
+import { log } from '../log.ts';
 
 /// OpenAI互換API向けのAIツール群。
 /// akku1139/evex-quotes の src/aitools を移植し、OpenAIのfunction calling形式で使えるようにしたもの。
@@ -56,12 +56,12 @@ const clientForUrl = (url: string, fallback: Client<boolean>): Client<boolean> =
 };
 
 /** discord.com/fluxer.app のメッセージURL (またはチャンネルURL) をパースする */
-const parseMessageUrl = (url: string): { guildId?: string, channelId: string, messageId?: string } | undefined => {
+const parseMessageUrl = (url: string): { guildId?: string | undefined, channelId: string, messageId?: string | undefined } | undefined => {
   const split = /https:\/\/(?:canary\.|ptb\.)?(?:discord\.com|fluxer\.app)\/channels\/(\d+)\/(\d+)(?:\/(\d+))?/.exec(url);
   if (!split) return undefined;
   return {
     guildId: split[1],
-    channelId: split[2],
+      channelId: split[2] ?? '',
     messageId: split[3],
   };
 };
