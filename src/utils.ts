@@ -306,3 +306,21 @@ export const getFileName = (urlString: string): string => {
     return '';
   }
 };
+
+/**
+ * アバター URL の size を大きくする。discord.js の ImageURLOptions で再構築すると
+ * Fluxer (fluxerusercontent.com, .webp, ?size=) の CDN 形式が Discord 形式に変わって
+ * 壊れることがあるため、返ってきた URL 文字列の size クエリだけを書き換える (無ければ付与)。
+ */
+export const hiResAvatar = (url: string | null | undefined, size = 1024): string | undefined => {
+  if (!url) return undefined;
+  const raw: string = url;
+  try {
+    const parsed = new URL(raw);
+    parsed.searchParams.set('size', String(size));
+    return parsed.toString();
+  } catch {
+    // 解析できない URL は size 変更だけ諦め、アイコン自体は消さずにそのまま返す
+    return raw;
+  }
+};

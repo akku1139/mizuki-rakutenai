@@ -7,6 +7,7 @@ import { WebhookClient, type Client } from 'discord.js';
 import process from 'node:process';
 import { discord, fluxer } from '../clients.ts';
 import { config, get } from '../config.ts';
+import { hiResAvatar } from '../utils.ts';
 
 interface LogConfig {
   client: Client,
@@ -60,7 +61,7 @@ export const setupLogging = ({ client, guildId, webhook, footerText, doNotCheckB
       },
       author: {
         name: m.author?.username ?? 'unknown user',
-        icon_url: m.member?.avatarURL() ?? m.author?.avatarURL() ?? undefined,
+        icon_url: hiResAvatar(m.member?.avatarURL() ?? m.author?.avatarURL()) ?? undefined,
       },
       timestamp: new Date().toISOString(),
       color: COLORS.delete,
@@ -76,7 +77,7 @@ export const setupLogging = ({ client, guildId, webhook, footerText, doNotCheckB
       },
       author: {
         name: o.author?.username ?? 'unknown user',
-        icon_url: o.member?.avatarURL() ?? o.author?.avatarURL() ?? undefined,
+        icon_url: hiResAvatar(o.member?.avatarURL() ?? o.author?.avatarURL()) ?? undefined,
       },
       timestamp: new Date().toISOString(),
       color: COLORS.edit,
@@ -104,7 +105,7 @@ export const setupLogging = ({ client, guildId, webhook, footerText, doNotCheckB
       },
       author: {
         name: `${m.user.displayName} (${m.user.username})`,
-        icon_url: m.user.avatarURL() ?? undefined,
+        icon_url: hiResAvatar(m.user.avatarURL()) ?? undefined,
       },
       timestamp: new Date().toISOString(),
       color: COLORS.join,
@@ -120,7 +121,7 @@ export const setupLogging = ({ client, guildId, webhook, footerText, doNotCheckB
       },
       author: {
         name: `${m.user.displayName} (${m.user.username})`,
-        icon_url: m.user.avatarURL() ?? undefined,
+        icon_url: hiResAvatar(m.user.avatarURL()) ?? undefined,
       },
       timestamp: new Date().toISOString(),
       color: COLORS.leave,
