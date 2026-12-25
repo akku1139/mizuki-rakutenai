@@ -77,7 +77,7 @@ export const memoryTool: AITool = {
         ? args['facts'].filter((f): f is Record<string, unknown> => f !== null && typeof f === 'object')
         : [];
       const single = typeof args['text'] === 'string' && args['text'].trim() !== ''
-        ? [{ text: args['text'], ...(args['scope'] !== undefined ? { scope: args['scope'] } : {}), ...(args['subject'] !== undefined ? { subject: args['subject'] } : {}), ...(args['tags'] !== undefined ? { tags: args['tags'] } : {}) }]
+        ? [{ text: args['text'], ...(args['scope'] !== undefined ? { scope: args['scope'] } : {}), ...(args['subject'] !== undefined ? { subject: args['subject'] } : {}), ...(args['channelId'] !== undefined ? { channelId: args['channelId'] } : {}), ...(args['tags'] !== undefined ? { tags: args['tags'] } : {}) }]
         : [];
       const list = [...single, ...items];
       if (list.length === 0) return [false, { error: 'text か facts (保存する事実) を指定してください' }];
