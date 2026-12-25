@@ -363,6 +363,9 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
 
               case 'tool-call-detail': {
                 log('fc:', gen);
+                m.channel.sendTyping();
+                // ツール実行前に溜まった本文を flush (画像イベントと同じ)。空なら no-op。
+                await flushText();
                 const toolText = `-# ${gen.data.description !== '' ? `${gen.data.description} ` : ''}(\`${gen.data.name}\`)...`
                 if (!toolLogMsg)
                   try {
