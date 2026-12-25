@@ -37,12 +37,16 @@ test('an empty reply after a tool call keeps the tool exchange', async t => {
   await say(chat, 'first');
   await say(chat, 'second');
   // ツールを実行したターンは残す (消すと次のリクエストで「何を調べたか」を失う)
-  assert.deepEqual(bodies[2]?.messages.slice(0, 3), [
+  const exchange = [
     { role: 'user', content: 'first' },
     { role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
     { role: 'tool', content: '{"result":"found"}', tool_call_id: 'call_1' },
-  ]);
-  assert.deepEqual(bodies[2]?.messages.at(-1), { role: 'user', content: 'second' });
+  ];
+  // 空応答の再生成後、同じツール交換文脈が自動で再送された (3回目のリクエスト)
+  assert.deepEqual(bodies[2]?.messages.slice(0, 3), exchange);
+  // 次ターン 'second' のリクエスト (4回目) にもツール交換が残り、新しい user が末尾
+  assert.deepEqual(bodies[3]?.messages.slice(0, 3), exchange);
+  assert.deepEqual(bodies[3]?.messages.at(-1), { role: 'user', content: 'second' });
 });
 
 test('an empty reply with no tool call still rolls the turn back', async t => {

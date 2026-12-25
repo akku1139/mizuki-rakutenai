@@ -248,16 +248,39 @@ export class OpenAICompatChat implements ChatSession {
     this.#historyBeforeTurn = [...this.#history];
     this.#history.push({ role: 'user', content: userContent });
 
+    // ツール実行後の再生成が空応答だったとき、同じ文脈を自動で再送する最大回数 (#16)
+    const MAX_EMPTY_REGEN_RETRIES = 1;
+    let toolsRan = false;
+    let emptyRegenRetries = 0;
+
     while (true) {
       let sawToolCall = false;
+      let sawText = false;
+      let sawError = false;
 
       for await (const ev of this.#complete(meta)) {
         if (ev.type === 'tool-call-detail') sawToolCall = true;
+        if (ev.type === 'text-delta' && ev.text.trim() !== '') sawText = true;
+        if (ev.type === 'error') sawError = true;
         yield ev;
       }
 
+      // ツール呼び出しがあったら、ツール結果を履歴に積んで再生成する
+      if (sawToolCall) {
+        toolsRan = true;
+        continue;
+      }
+
+      // ツール実行後の再生成が、表示する本文・新規ツール呼び出し・エラーのいずれも無く
+      // 終わった場合、履歴は tool 結果で終わっていて空 assistant も残らないため同じ文脈を
+      // 再送できる。最大回数を超えたら諦めて通常どおり終了する。
+      if (toolsRan && !sawText && !sawError && emptyRegenRetries < MAX_EMPTY_REGEN_RETRIES) {
+        emptyRegenRetries++;
+        continue;
+      }
+
       // ツール呼び出しがなければ完了
-      if (!sawToolCall) return;
+      return;
     }
   }
 
