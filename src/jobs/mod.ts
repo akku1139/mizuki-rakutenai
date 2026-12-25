@@ -8,6 +8,7 @@
 /// ジョブは 1 本ずつ順番に走らせる (同時に走るとモデルの枠と記憶の書き込みがぶつかる)。
 /// 実行中のジョブは中断でき、`AbortSignal` でループを抜けてストリームを閉じる。
 
+import fs from 'node:fs/promises';
 import { config, get } from '../config.ts';
 import { error, log, warn } from '../log.ts';
 import { discord, fluxer } from '../clients.ts';
@@ -356,6 +357,203 @@ export const enqueueJob = (request: JobRequest): Job => {
   queue.push(job);
   pump();
   return job;
+};
+
+// ---------------------------------------------------------------------------
+// 定期スケジュール (Dream 巡回などを間隔で自動 enqueue する)
+//
+// ジョブ自体はキューに積むだけ。ここでは「いつ enqueueJob するか」と設定の永続化だけを持つ。
+// タイマーは startScheduler() 明示呼び出しまで開始しない (jobs 単体テスト・CLI import で
+// 勝手に client 巡回や process 残存しないように)。unref で HTTP サーバ終了を妨げない。
+// ---------------------------------------------------------------------------
+
+export interface ScheduledJob {
+  id: string;
+  /** 投入するジョブ要求 (type: 'dream' | 'index' | 'agent') */
+  request: JobRequest;
+  intervalMs: number;
+  enabled: boolean;
+  createdAt: number;
+  nextRunAt: number;
+  lastRunAt?: number;
+  runCount: number;
+}
+
+export interface ScheduleInput {
+  request: JobRequest;
+  intervalMs: number;
+  enabled?: boolean;
+  /** 初回だけ interval を待たずに遅らせる/早める場合の上書き (ms) */
+  startDelayMs?: number;
+}
+
+const SCHEDULE_DIR = './data/jobs';
+const SCHEDULE_PATH = `${SCHEDULE_DIR}/schedules.json`;
+const SCHEDULE_TICK_MS = 60_000;
+/** dream 巡回は全チャンネルのログを読む重いジョブ。短い間隔の誤登録を防ぐ下限 */
+const MIN_SCHEDULE_INTERVAL_MS = 60 * 60 * 1000;
+/** 初回 seed する dream の既定間隔 (1日) */
+const DREAM_DEFAULT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+const schedules = new Map<string, ScheduledJob>();
+let scheduleSeq = 0;
+let schedulerStarted = false;
+/** 永続ファイルが存在しなかった場合だけ初回 seed を許可する (壊れた既存ファイルは seed しない) */
+let scheduleFileExisted = true;
+
+const isScheduledJob = (value: unknown): value is ScheduledJob => {
+  if (value === null || typeof value !== 'object') return false;
+  const s = value as Partial<ScheduledJob>;
+  return typeof s.id === 'string'
+    && typeof s.intervalMs === 'number'
+    && typeof s.nextRunAt === 'number'
+    && typeof s.request === 'object'
+    && s.request !== null;
+};
+
+const persistSchedules = async (): Promise<void> => {
+  try {
+    await fs.mkdir(SCHEDULE_DIR, { recursive: true });
+    const body = JSON.stringify([...schedules.values()], null, 2);
+    // 途中で落ちても壊れないよう、書いてから置き換える (memory/store と同じ)
+    await fs.writeFile(`${SCHEDULE_PATH}.tmp`, body);
+    await fs.rename(`${SCHEDULE_PATH}.tmp`, SCHEDULE_PATH);
+  } catch (e) {
+    error('scheduler persist failed:', e);
+  }
+};
+
+const loadSchedules = async (): Promise<void> => {
+  try {
+    const raw = await fs.readFile(SCHEDULE_PATH, 'utf8');
+    const arr = JSON.parse(raw) as unknown;
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        if (!isScheduledJob(item)) continue;
+        const request: JobRequest = { ...item.request, type: asType(item.request.type) };
+        schedules.set(item.id, { ...item, request });
+      }
+    }
+  } catch (e) {
+    const code = (e as { code?: string } | null)?.code;
+    if (code === 'ENOENT') {
+      scheduleFileExisted = false;
+    } else {
+      error('scheduler load failed, starting empty:', e);
+    }
+  }
+};
+
+const fireSchedule = (s: ScheduledJob, now: number): void => {
+  enqueueJob(s.request);
+  s.lastRunAt = now;
+  s.runCount += 1;
+  s.nextRunAt = now + s.intervalMs;
+  void persistSchedules();
+};
+
+const tickSchedules = (): void => {
+  const now = Date.now();
+  for (const s of schedules.values()) {
+    if (!s.enabled || s.nextRunAt > now) continue;
+    try {
+      fireSchedule(s, now);
+      log(`scheduler: enqueued ${s.request.type} (${s.id})`);
+    } catch (e) {
+      // 壊れた schedule で毎 tick 再試行し続けないよう次回へ先送りし、設定は残す
+      error(`scheduler fire failed for ${s.id}:`, e);
+      s.nextRunAt = now + s.intervalMs;
+      void persistSchedules();
+    }
+  }
+};
+
+export const listSchedules = (): ScheduledJob[] =>
+  [...schedules.values()].sort((a, b) => a.nextRunAt - b.nextRunAt);
+
+export const addSchedule = (input: ScheduleInput): ScheduledJob => {
+  const intervalMs = Math.max(MIN_SCHEDULE_INTERVAL_MS, Math.floor(Number(input.intervalMs) || 0));
+  const now = Date.now();
+  const id = `sch-${now.toString(36)}-${++scheduleSeq}`;
+  const request: JobRequest = { ...input.request, type: asType(input.request.type) };
+  const job: ScheduledJob = {
+    id,
+    request,
+    intervalMs,
+    enabled: input.enabled !== false,
+    createdAt: now,
+    nextRunAt: now + (typeof input.startDelayMs === 'number' ? input.startDelayMs : intervalMs),
+    runCount: 0,
+  };
+  schedules.set(id, job);
+  void persistSchedules();
+  return job;
+};
+
+export const removeSchedule = (id: string): boolean => {
+  const ok = schedules.delete(id);
+  if (ok) void persistSchedules();
+  return ok;
+};
+
+export const setScheduleEnabled = (id: string, enabled: boolean): ScheduledJob | undefined => {
+  const s = schedules.get(id);
+  if (s === undefined) return undefined;
+  s.enabled = enabled;
+  const now = Date.now();
+  // 再有効化で過去分を連発しない。次回を now + interval に引き直す
+  if (enabled && s.nextRunAt <= now) s.nextRunAt = now + s.intervalMs;
+  void persistSchedules();
+  return s;
+};
+
+/** 次回を待たずに今すぐ1回 enqueue する。無効な schedule は実行しない。 */
+export const runScheduleNow = (id: string): Job | undefined => {
+  const s = schedules.get(id);
+  if (s === undefined || !s.enabled) return undefined;
+  fireSchedule(s, Date.now());
+  return jobs.find(j => j.type === s.request.type && j.guildId === s.request.guildId);
+};
+
+/**
+ * 管理パネル (setupAdmin) の起動時に1回だけ呼ぶ。jobs 単体テストや CLI import では呼ばれない。
+ * 初回かつ discord.guildId が設定されている場合だけ、dream の1日巡回を自動 seed する。
+ */
+export const startScheduler = (): void => {
+  if (schedulerStarted) return;
+  schedulerStarted = true;
+  void (async () => {
+    await loadSchedules();
+    if (!scheduleFileExisted && schedules.size === 0) {
+      const guildId = get(config, 'discord.guildId', process.env['DISCORD_GUILD_ID'] ?? '');
+      if (typeof guildId === 'string' && guildId !== '') {
+        const now = Date.now();
+        const id = `sch-dream-${++scheduleSeq}`;
+        const request: JobRequest = { type: 'dream', guildId, provider: 'openai' };
+        const job: ScheduledJob = {
+          id,
+          request,
+          intervalMs: DREAM_DEFAULT_INTERVAL_MS,
+          enabled: true,
+          createdAt: now,
+          nextRunAt: now + DREAM_DEFAULT_INTERVAL_MS,
+          runCount: 0,
+        };
+        schedules.set(id, job);
+        void persistSchedules();
+        log(`scheduler: seeded daily dream for guild ${guildId}`);
+      }
+    }
+    const timer = setInterval(() => {
+      try { tickSchedules(); } catch (e) { error('scheduler tick error:', e); }
+    }, SCHEDULE_TICK_MS);
+    // HTTP サーバ終了やテスト完了をタイマーで引き延ばさない (Node 以外では握りつぶす)
+    (timer as { unref?: () => void }).unref?.();
+    log(`job scheduler started (${schedules.size} schedule(s), tick ${SCHEDULE_TICK_MS}ms)`);
+  })().catch(e => {
+    error('scheduler start failed:', e);
+    schedulerStarted = false;
+  });
 };
 
 /** 実行中 / 待機中のジョブを止める */

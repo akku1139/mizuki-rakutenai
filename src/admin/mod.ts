@@ -10,7 +10,20 @@ import { getAIStatus } from '../ai/mod.ts';
 import { getAllPrefs } from '../ai/prefs.ts';
 import { getAnkas } from '../anka.ts';
 import { getSyncPairs } from '../fluxsync/mod.ts';
-import { cancelJob, clearFinishedJobs, enqueueJob, getJob, jobSummary, listJobs } from '../jobs/mod.ts';
+import {
+  addSchedule,
+  cancelJob,
+  clearFinishedJobs,
+  enqueueJob,
+  getJob,
+  jobSummary,
+  listJobs,
+  listSchedules,
+  removeSchedule,
+  runScheduleNow,
+  setScheduleEnabled,
+  startScheduler,
+} from '../jobs/mod.ts';
 import { discord, fluxer } from '../clients.ts';
 import { getMcpStatus, applyMcpConfigs, connectMcpServer, startMcpOAuth } from '../ai/mcp-registry.ts';
 
@@ -224,8 +237,81 @@ export const setupAdmin = (): void => {
     json(res, 200, { removed: clearFinishedJobs() });
     return;
   }
+  if (parsed.pathname === '/api/schedules' && req.method === 'GET') {
+    json(res, 200, { schedules: listSchedules() });
+    return;
+  }
+  if (parsed.pathname === '/api/schedules' && req.method === 'POST') {
+    let body = '';
+    req.on('data', c => body += c);
+    req.on('end', () => {
+      try {
+        const input = JSON.parse(body) as {
+          request?: Parameters<typeof enqueueJob>[0];
+          intervalMs?: number;
+          enabled?: boolean;
+          startDelayMs?: number;
+        };
+        if (input.request === undefined || typeof input.intervalMs !== 'number') {
+          json(res, 400, { error: 'request と intervalMs が必要です' });
+          return;
+        }
+        json(res, 200, addSchedule({
+          request: input.request,
+          intervalMs: input.intervalMs,
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          ...(input.startDelayMs !== undefined ? { startDelayMs: input.startDelayMs } : {}),
+        }));
+      } catch (e: any) {
+        json(res, 400, { error: e?.message ?? String(e) });
+      }
+    });
+    return;
+  }
+  if (parsed.pathname === '/api/schedules/run' && req.method === 'POST') {
+    let body = '';
+    req.on('data', c => body += c);
+    req.on('end', () => {
+      try {
+        const { id } = JSON.parse(body) as { id?: string };
+        if (typeof id !== 'string') { json(res, 400, { error: 'id required' }); return; }
+        const job = runScheduleNow(id);
+        if (job === undefined) { json(res, 404, { error: '無効または不明な schedule です' }); return; }
+        json(res, 200, { ok: true, jobId: job.id });
+      } catch (e: any) {
+        json(res, 400, { error: e?.message ?? String(e) });
+      }
+    });
+    return;
+  }
+  if (parsed.pathname === '/api/schedules/toggle' && req.method === 'POST') {
+    let body = '';
+    req.on('data', c => body += c);
+    req.on('end', () => {
+      try {
+        const { id, enabled } = JSON.parse(body) as { id?: string; enabled?: boolean };
+        if (typeof id !== 'string' || typeof enabled !== 'boolean') {
+          json(res, 400, { error: 'id と enabled が必要です' });
+          return;
+        }
+        const s = setScheduleEnabled(id, enabled);
+        if (s === undefined) { json(res, 404, { error: 'no such schedule' }); return; }
+        json(res, 200, s);
+      } catch (e: any) {
+        json(res, 400, { error: e?.message ?? String(e) });
+      }
+    });
+    return;
+  }
+  if (parsed.pathname === '/api/schedules' && req.method === 'DELETE') {
+    const id = parsed.searchParams.get('id');
+    if (!id) { json(res, 400, { error: 'id required' }); return; }
+    json(res, 200, { ok: removeSchedule(id) });
+    return;
+  }
   json(res, 404, { error: 'not found' });
   });
+  startScheduler();
   server.listen(PORT, () => {
     log(`admin panel listening on http://0.0.0.0:${PORT}/`);
   });
