@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from './src/log.ts';
+import { log, error } from './src/log.ts';
 
 // EvexのDiscordサーバーのアニメーション絵文字とスタンプ(スティッカー)をFluxerサーバーへコピーする。
 // 静止画の絵文字は移行済みなので対象にしない。

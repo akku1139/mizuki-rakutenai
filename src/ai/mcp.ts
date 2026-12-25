@@ -2,7 +2,6 @@
 
 /// MCP クライアント接続 (teapot の実装を移植)。
 
-import type { Client } from '@modelcontextprotocol/client';
 import type { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { SSEClientTransport } from '@modelcontextprotocol/client';
 import type { StdioClientTransport } from '@modelcontextprotocol/client/stdio';

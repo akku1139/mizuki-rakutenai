@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from '../log.ts';
+import { log } from '../log.ts';
 
 /// OpenAI互換 (/v1/chat/completions) API を ChatSession インターフェースに適合させるアダプタ。
 /// ツール (function calling) 対応。モデルがツール呼び出しを返した場合は実行して
@@ -115,7 +115,7 @@ export class OpenAICompatChat implements ChatSession {
   #history: History = [];
   /** 今回の発言を始める前の履歴。失敗や空応答のときはここまで戻す */
   #historyBeforeTurn: History = [];
-  readonly #tools?: ToolSpec;
+  readonly #tools: ToolSpec | undefined;
   /** 思考過程を再送するときのフィールド名 (OpenRouter は reasoning、それ以外は reasoning_content) */
   readonly #reasoningKey: 'reasoning' | 'reasoning_content';
   /** API が返した直近の入力トークン数 (auto-compact の判断に使う) */
@@ -644,12 +644,13 @@ export class OpenAICompatChat implements ChatSession {
         const usage = chunk.usage;
         if (usage != null) {
           this.#lastInputTokens = usage.prompt_tokens ?? undefined;
+          const cachedInputTokens = usage.prompt_tokens_details?.cached_tokens;
           usageEvent = {
             type: 'usage',
             usage: {
               inputTokens: usage.prompt_tokens ?? 0,
               outputTokens: usage.completion_tokens ?? 0,
-              cachedInputTokens: usage.prompt_tokens_details?.cached_tokens,
+              ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
             },
           };
         }
@@ -678,7 +679,7 @@ export class OpenAICompatChat implements ChatSession {
       this.#history.push({
         role: 'assistant',
         content: text || null,
-        reasoning: reasoning || undefined,
+        ...(reasoning ? { reasoning } : {}),
         tool_calls: calls.map(c => ({
           id: c.id,
           type: 'function' as const,
@@ -733,9 +734,9 @@ export class OpenAICompatChat implements ChatSession {
     // 通常のテキスト応答: 履歴に追加
     if (finishReason === 'tool_calls') {
       // finish_reasonだけtool_callsで中身が空のケースは、次ラウンドへそのまま渡す
-      this.#history.push({ role: 'assistant', content: null, reasoning: reasoning || undefined });
+      this.#history.push({ role: 'assistant', content: null, ...(reasoning ? { reasoning } : {}) });
     } else if (text.trim() !== '') {
-      this.#history.push({ role: 'assistant', content: text, reasoning: reasoning || undefined });
+      this.#history.push({ role: 'assistant', content: text, ...(reasoning ? { reasoning } : {}) });
     } else {
       // 空応答。ツールを実行したターンは、その呼び出しと結果を残す (次のリクエストで
       // モデルが「何を調べたか」を失う)。何も起きていないターンだけ巻き戻す

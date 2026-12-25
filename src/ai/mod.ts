@@ -107,7 +107,7 @@ const defaultProvider = (): ProviderName => {
  */
 export const createChatSession = async (
   provider: ProviderName,
-  meta?: { guildName?: string, channelName?: string },
+  meta?: { guildName?: string | undefined, channelName?: string | undefined },
 ): Promise<ChatSession> => {
   if (provider === 'openai') {
     const active = get(config, 'ai.activeOpenaiProfile', null);
@@ -207,7 +207,8 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
     && !BAN_LIST.includes(m.author.id)
   ) {
     // セッションは「チャンネル x ユーザー」単位。Fluxer同期チャンネルはDiscord側のIDに正規化する。
-    const channelKey = whMapFluxer[m.channelId] ? whMapFluxer[m.channelId].targetChannelID : m.channelId;
+    const fluxerLink = whMapFluxer[m.channelId];
+    const channelKey = fluxerLink ? fluxerLink.targetChannelID : m.channelId;
     const contextKey = `${channelKey}:${m.author.id}`;
 
     // clear [追加指示]: セッションをリセットする。完全一致の clear だけでなく

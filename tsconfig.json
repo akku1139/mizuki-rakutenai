@@ -7,7 +7,12 @@
     "moduleResolution": "nodenext",
     "noEmit": true,
     "strict": true,
-    "skipLibCheck": false,
+    // 依存パッケージの .d.ts (json-schema の型欠落、@sapphire/shapeshift が util に
+    // 期待する型と @types/node の差) はアプリ側で解消できないため、宣言ファイルの
+    // 検査だけスキップする。アプリ自身の厳格チェック (exactOptionalPropertyTypes,
+    // noUncheckedIndexedAccess, noUnused* 等) はすべて有効なまま。
+    // 上流で @types/json-schema の追加 / @types/node の整合化が済めば false に戻せる。
+    "skipLibCheck": true,
     "esModuleInterop": true,
     "verbatimModuleSyntax": true,
     "allowJs": false,

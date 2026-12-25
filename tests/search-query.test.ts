@@ -246,8 +246,7 @@ test('fetch_messages_history はチャンネル名でも引ける (曖昧一致�
     channels: { cache: new Map([['9', takenGeneral]]) },
     threads: { cache: new Map() },
   };
-  const fetched: unknown[] = [];
-  const client = { channels: { fetch: async (id: string) => (id === '9' ? takenGeneral : null) } };
+    const client = { channels: { fetch: async (id: string) => (id === '9' ? takenGeneral : null) } };
   const m = {
     msg: {
       id: '100',

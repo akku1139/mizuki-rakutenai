@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from './src/log.ts';
+import { info, error } from './src/log.ts';
 
 /// Entry point: wires up every feature and logs in to Discord + Fluxer.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { log, info, warn, error } from '../log.ts';
+import { log, error } from '../log.ts';
 
 /// Bridges channels between Discord and Fluxer via webhooks.
 
@@ -68,6 +68,7 @@ const onDiscordMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<
   if (!whInfo || m.author.id === whInfo.whID) return;
   log('sending a message to fluxer:', m.id);
   const targetInfo = whMapFluxer[whInfo.targetChannelID];
+  if (!targetInfo) return;
   const repliedId = dToF.get(m.reference?.messageId ?? '');
 
   const formData = new FormData();
@@ -135,17 +136,19 @@ const onFluxerMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<v
   }
   log('sending a message to discord:', m.id);
   const targetInfo = whMapDiscord[whInfo.targetChannelID];
+  if (!targetInfo) return;
   const targetGuild = guildOfChannel(discord, whInfo.targetChannelID);
   const repliedId = fToD.get(m.reference?.messageId ?? '');
   // Discord webhooks cannot reply.
   const replyLine = repliedId === undefined || targetGuild === undefined ? ''
     : `-# ↩ https://discord.com/channels/${targetGuild.id}/${whInfo.targetChannelID}/${repliedId}\n`;
+  const avatarUrl = hiResAvatar(m.member?.avatarURL() ?? m.author.avatarURL());
   const sent = await getDiscordWH(targetInfo).send({
     allowedMentions: {
       parse: [], // とりあえずメンション無し
     },
     username: `${m.member?.nickname ?? m.author.displayName}#Fluxer`,
-    avatarURL: hiResAvatar(m.member?.avatarURL() ?? m.author.avatarURL()) ?? void 0,
+    ...(avatarUrl ? { avatarURL: avatarUrl } : {}),
     content: (replyLine + convertEmojis(m.content, targetGuild) + stickerLinks(m.stickers)).slice(0, 2000),
     embeds: m.embeds,
     files: [...m.attachments.values()],
@@ -174,7 +177,7 @@ const bridgeReactions = (from: Client, to: Client, idMap: Map<Snowflake, Snowfla
   from.on('messageReactionRemove', (r, u) => void handle(r, u, true));
 };
 
-const onDiscordMessageUpdate = async (oldMsg: any, newMsg: any): Promise<void> => {
+const onDiscordMessageUpdate = async (_oldMsg: any, newMsg: any): Promise<void> => {
   const m = newMsg.partial ? await newMsg.fetch().catch(() => newMsg) : newMsg;
   const fluxerId = dToF.get(m.id);
   if (!fluxerId) return;
@@ -226,7 +229,7 @@ const onDiscordMessageDelete = async (m: Message | { id: Snowflake, channelId: S
   }
 };
 
-const onFluxerMessageUpdate = async (oldMsg: any, newMsg: any): Promise<void> => {
+const onFluxerMessageUpdate = async (_oldMsg: any, newMsg: any): Promise<void> => {
   const m = newMsg.partial ? await newMsg.fetch().catch(() => newMsg) : newMsg;
   const discordId = fToD.get(m.id);
   if (!discordId) return;
@@ -269,7 +272,7 @@ const onFluxerMessageDelete = async (m: Message | { id: Snowflake, channelId: Sn
 export const getSyncPairs = (): Array<{ discordChannelId: string, fluxerChannelId: string }> =>
   Object.keys(whMapDiscord).map(discordChannelId => ({
     discordChannelId,
-    fluxerChannelId: whMapDiscord[discordChannelId].targetChannelID,
+    fluxerChannelId: whMapDiscord[discordChannelId]?.targetChannelID ?? '',
   }));
 
 export const setupFluxSync = (): void => {

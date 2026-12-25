@@ -2,7 +2,6 @@
 import { createServer, type Server } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
 import type {
   OAuthClientMetadata,
   OAuthClientProvider,
@@ -15,9 +14,9 @@ interface StoredAuth {
   clientId?: string;
   clientSecret?: string;
   clientInformation?: Record<string, unknown>;
-  refreshToken?: string;
-  accessToken?: string;
-  expiresAt?: number;
+  refreshToken?: string | undefined;
+  accessToken?: string | undefined;
+  expiresAt?: number | undefined;
   codeVerifier?: string;
   scope?: string;
   discoveryState?: OAuthDiscoveryState;
@@ -42,10 +41,9 @@ export interface OAuthStatus {
 export const FLOW_TIMEOUT_MS = 5 * 60_000;
 
 export class ServerAuth implements OAuthClientProvider {
-  private authUrl?: URL;
-  private verifier?: string;
+  private verifier: string | undefined;
   private flow: OAuthPhase = { phase: "idle" };
-  private lastError?: string;
+  private lastError: string | undefined;
   private store: StoredAuth = {};
   readonly server: string;
   readonly redirectUrl: string;
@@ -154,7 +152,6 @@ export class ServerAuth implements OAuthClientProvider {
   }
 
   redirectToAuthorization(url: URL): void {
-    this.authUrl = url;
     this.flow = { phase: "authorizing", url: url.toString(), startedAt: Date.now() };
   }
 
@@ -200,7 +197,6 @@ export class ServerAuth implements OAuthClientProvider {
   async clear(): Promise<void> {
     this.store = {};
     this.verifier = undefined;
-    this.authUrl = undefined;
     this.flow = { phase: "idle" };
     this.lastError = undefined;
     await this.persist(this.server, this.store);
