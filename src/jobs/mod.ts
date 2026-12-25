@@ -17,7 +17,7 @@ import { buildSystemPrompt } from '../ai/prompt.ts';
 import { isProviderName, type ProviderName } from '../ai/types.ts';
 import { describeMessage } from '../ai/embeds.ts';
 
-export type JobType = 'agent' | 'index';
+export type JobType = 'agent' | 'index' | 'dream';
 export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
 
 export interface JobEvent {
@@ -93,7 +93,8 @@ const event = (job: Job, kind: JobEvent['kind'], text: string): void => {
   job.events.push({ at: Date.now(), kind, text: text.slice(0, 1_000) });
 };
 
-const asType = (value: unknown): JobType => (value === 'index' ? 'index' : 'agent');
+const asType = (value: unknown): JobType =>
+  value === 'index' ? 'index' : value === 'dream' ? 'dream' : 'agent';
 
 const asProvider = (value: unknown): ProviderName | undefined =>
   typeof value === 'string' && isProviderName(value) ? value : undefined;
@@ -142,6 +143,79 @@ const indexPrompt = (channelName: string, text: string): string =>
   + `- 挨拶・相槌・その場限りの雑談・推測・機微情報は保存しない\n\n`
   + `## ログ (#${channelName})\n${text}`;
 
+/** dream 巡回の控えめな上限 */
+const DREAM_MAX_CHANNELS = 12;
+const DREAM_PER_CHANNEL_LIMIT = 25;
+const DREAM_MAX_CHARS = 60_000;
+
+/**
+ * guild のテキスト系チャンネルを Discord 優先で列挙する。
+ * Fluxer の同期チャンネルは Discord ID で扱う方針 (docs/ai.md)。
+ * discord.js の union/互換差で型が煩雑になるので、実行時に必要な最小プロパティだけ unknown 経由で見る。
+ */
+const listGuildTextChannels = async (guildId: string): Promise<Array<{ id: string; name: string }>> => {
+  for (const client of [discord, fluxer]) {
+    try {
+      const guild = await client.guilds.fetch(guildId);
+      if (guild === null || guild === undefined) continue;
+      const fetched = await guild.channels.fetch();
+      const out: Array<{ id: string; name: string }> = [];
+      for (const value of fetched.values()) {
+        const ch = value as unknown as {
+          id?: string;
+          name?: string;
+          isThread?: () => boolean;
+          isTextBased?: () => boolean;
+          messages?: unknown;
+        } | null;
+        if (ch === null || ch === undefined || typeof ch.id !== 'string') continue;
+        // スレッド・VC・カテゴリは除外。メッセージを取得できる top-level テキスト系だけ。
+        if (ch.isThread?.() === true) continue;
+        if (typeof ch.messages === 'undefined') continue;
+        if (ch.isTextBased?.() === false) continue;
+        out.push({ id: ch.id, name: typeof ch.name === 'string' ? ch.name : ch.id });
+        if (out.length >= DREAM_MAX_CHANNELS) break;
+      }
+      if (out.length > 0) return out;
+    } catch {
+      // この client に guild が無い / fetch できないのは想定内。次の client を試す。
+    }
+  }
+  return [];
+};
+
+/** guild 全体の直近ログを巡回して集め、dream 用の1入力と guild 名を返す。 */
+const collectDreamLog = async (guildId: string, perLimit: number): Promise<{ sections: string; guildName: string }> => {
+  const channels = await listGuildTextChannels(guildId);
+  if (channels.length === 0) throw new Error(`guild ${guildId} の巡回対象チャンネルがありません`);
+  const sections: string[] = [];
+  let guildName = guildId;
+  let total = 0;
+  for (const ch of channels) {
+    const log = await channelLog(ch.id, perLimit);
+    if (log === undefined || log.text.trim() === '') continue;
+    guildName = log.guildName ?? guildName;
+    const piece = `## #${log.name} (${ch.id})\n${log.text}`;
+    if (total + piece.length > DREAM_MAX_CHARS) break;
+    sections.push(piece);
+    total += piece.length;
+  }
+  const sectionsText = sections.join('\n\n');
+  if (sectionsText.trim() === '') throw new Error('dream: 巡回したチャンネルに読めるログがありません');
+  return { sections: sectionsText, guildName };
+};
+
+/** 1 日のサーバー全体の出来事を巡回・統合する dream ジョブの指示。 */
+const dreamPrompt = (guildName: string, sections: string): string =>
+  `あなたはこのサーバー (${guildName}) のバックグラウンド記憶係です。Discord には返信せず、memory ツールだけを使います。\n`
+  + `以下は直近に各チャンネルで起きた出来事のログです。1 日の振り返りとして、サーバー全体・チャンネル・登場人物の記憶を継続的に整理・更新してください。\n\n`
+  + `- サーバー全体の決定・共有事実は scope: "guild"。チャンネル固有の話題・文脈は scope: "channel" (ログ見出しの channelId が分かる場合。不明なら guild か tags にチャンネル名)。個人のプロフィールは scope: "user" + subject に名前/ID (第3者可・別名 tags)。\n`
+  + `- 出来事は episode 的なまとまりでも、memory には 1 事実 1 行の索引にする。長い経緯・引用・人物ページは Notion に書き、memory には索引と根拠メッセージ URL だけ残す。\n`
+  + `- ボット自身の操作ログ・Notion 更新ミラー・URL だけのメモ・挨拶・相槌・推測・機微情報は保存しない。その奥にある耐久の事実 (決定・嗜好・関係・用語・人物像・継続プロジェクト) を選ぶ。\n`
+  + `- 重複・言い換え・日付違いの連作を増やさない。search で既存 id を探し、update で置換、古いものは forget。削除より更新・統合・別名/出典の追加を優先し、許可なく記録を消さない。\n`
+  + `- 保存・更新したものを短く箇条書きで返す。何も無ければその旨だけ。\n\n`
+  + sections;
+
 interface JobOutcome {
   text: string;
   usage?: { inputTokens: number, outputTokens: number, cachedInputTokens?: number };
@@ -152,18 +226,32 @@ interface JobOutcome {
 
 /** 1 ジョブを実行する。Discord には何も送らない */
 const execute = async (job: Job, signal: AbortSignal): Promise<JobOutcome> => {
-  const provider = job.provider ?? defaultProvider();
+  // index/dream は memory ツール (openai 互換) が必須。rakutenai 既定でも空回りさせない。
+  const provider: ProviderName = (job.type === 'index' || job.type === 'dream')
+    ? 'openai'
+    : (job.provider ?? defaultProvider());
 
-  // index は対象チャンネルのログを読んでから回す。agent は指示文だけでもよい
+  // index は対象チャンネルのログを読んでから回す。agent は指示文だけでもよい。
+  // dream は guild 全体を巡回するので単一 channelId は無く、guildId と job.limit を巡回件数に使う。
   let channel: { text: string, name: string, guildName?: string } | undefined;
-  if (job.channelId !== undefined && job.channelId !== '') {
+  let dreamSections = '';
+  let dreamGuildName = job.guildId ?? '';
+
+  if (job.type === 'dream') {
+    if (job.guildId === undefined || job.guildId === '') throw new Error('dream には guildId が必要です');
+    const collected = await collectDreamLog(job.guildId, job.limit ?? DREAM_PER_CHANNEL_LIMIT);
+    dreamSections = collected.sections;
+    dreamGuildName = collected.guildName;
+  } else if (job.channelId !== undefined && job.channelId !== '') {
     channel = await channelLog(job.channelId, job.limit ?? DEFAULT_INDEX_LIMIT);
     if (channel === undefined && job.type === 'index') throw new Error(`チャンネル ${job.channelId} を読めません`);
   }
 
-  const input = job.type === 'index'
-    ? indexPrompt(channel?.name ?? job.channelId ?? '', channel?.text ?? '')
-    : [job.prompt ?? '', channel !== undefined ? `\n\n## チャンネル #${channel.name} の直近のログ\n${channel.text}` : ''].join('');
+  const input = job.type === 'dream'
+    ? dreamPrompt(dreamGuildName, dreamSections)
+    : job.type === 'index'
+      ? indexPrompt(channel?.name ?? job.channelId ?? '', channel?.text ?? '')
+      : [job.prompt ?? '', channel !== undefined ? `\n\n## チャンネル #${channel.name} の直近のログ\n${channel.text}` : ''].join('');
 
   if (input.trim() === '') throw new Error('prompt か channelId を指定してください');
 
