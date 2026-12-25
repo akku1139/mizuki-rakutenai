@@ -35,6 +35,26 @@ export interface AgentResult {
 }
 
 /**
+ * ツール往復で複数回流れる usage を合計する。
+ * 入力・出力トークンはラウンドごとの API 呼び出しの合計。cached はどちらかが
+ * 報告したときだけ足し、両方未報告なら undefined のままにして表示を変えない。
+ */
+const addUsage = (acc: TokenUsage | undefined, next: TokenUsage): TokenUsage => {
+  if (acc === undefined) return { ...next };
+  const hasCached =
+    acc.cachedInputTokens !== undefined || next.cachedInputTokens !== undefined;
+  const result: TokenUsage = {
+    inputTokens: acc.inputTokens + next.inputTokens,
+    outputTokens: acc.outputTokens + next.outputTokens,
+  };
+  if (hasCached) {
+    result.cachedInputTokens =
+      (acc.cachedInputTokens ?? 0) + (next.cachedInputTokens ?? 0);
+  }
+  return result;
+};
+
+/**
  * 1 ターン分のエージェントループを回す。
  * モデルがツールを呼ぶ限り ChatSession 側が内部で往復するので、ここは 1 回呼ぶだけ。
  */
@@ -66,7 +86,7 @@ export const runAgent = async (
           tools.set(event.data.name, (tools.get(event.data.name) ?? 0) + 1);
           break;
         case 'usage':
-          usage = event.usage;
+          usage = addUsage(usage, event.usage);
           break;
         case 'error':
           error = { code: event.code, message: event.message };
