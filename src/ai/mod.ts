@@ -256,6 +256,11 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
       resolveNext = resolve;
     });
 
+    // ターン単位の制御ハンドル (catch/finally からも参照できるよう try の外)
+    let turnController: AbortController | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let typingTimer: ReturnType<typeof setInterval> | undefined;
+
     try {
       ++aiWaitingJobs;
       await previousTask;
@@ -263,7 +268,25 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
       ++aiProcessingJobs;
       info(m.id, ': start');
 
-      m.channel.sendTyping();
+      // 無進捗でストリームが詰まっても abort して runAgent を終了させ、
+      // finally でキューを必ず解放する (#1)。jobs の AbortController と同じ方式。
+      turnController = new AbortController();
+      const IDLE_TIMEOUT_MS = 120_000;
+      const armIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          warn(m.id, ': no stream progress, aborting turn');
+          turnController?.abort();
+        }, IDLE_TIMEOUT_MS);
+      };
+      armIdle();
+
+      // 生成中はバックグラウンドで定期的に typing を送る (#37)。
+      // イベント駆動の個別 sendTyping はやめ、タイマーは終了時に必ず止める。
+      void m.channel.sendTyping().catch(() => {});
+      typingTimer = setInterval(() => {
+        void m.channel.sendTyping().catch(() => {});
+      }, 8_000);
 
       // ★ 最後に自分が投稿したメッセージID（存在すれば after に指定）
       const lastBotMsgId = entry.lastIds.length > 0
@@ -347,9 +370,9 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
         ],
         { msg: m },
         {
-          tickEvery: 7,
-          onTick: () => { m.channel.sendTyping(); },
+          signal: turnController?.signal,
           onEvent: async (gen) => {
+            armIdle();
             switch (gen.type) {
               case 'reasoning-start':
                 log('start reasoning...');
@@ -367,7 +390,6 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
               case 'image-thumbnail':
               case 'image':
                 log('image:', gen.url);
-                m.channel.sendTyping();
 
                 await flushText();
 
@@ -383,12 +405,10 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
 
               case 'tool-call':
                 log('function call:');
-                m.channel.sendTyping();
                 break;
 
               case 'tool-call-detail': {
                 log('fc:', gen);
-                m.channel.sendTyping();
                 // ツール実行前に溜まった本文を flush (画像イベントと同じ)。空なら no-op。
                 await flushText();
                 const toolText = `-# ${gen.data.description !== '' ? `${gen.data.description} ` : ''}(\`${gen.data.name}\`)...`
@@ -405,7 +425,6 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
 
               case 'tool-result':
                 log('tool result:', gen.data);
-                m.channel.sendTyping();
                 break;
 
               case 'error':
@@ -425,10 +444,19 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
         },
       );
 
+      clearInterval(typingTimer);
+      clearTimeout(idleTimer);
+
+      if (result.aborted) {
+        if (toolLogMsg) toolLogMsg.delete().catch(() => {});
+        await m.reply('応答がタイムアウトしたため中断しました。もう一度お試しください。').catch(() => {});
+        return;
+      }
+
       let text = pending.trim();
       const usage = result.usage;
       text += `\n-# model: ${chat.label}${result.tools.size > 0 ? ` (${Array.from(result.tools, ([k, v]) => `\`${k}\`: ${v}`).join(', ')})` : ""}${usage !== undefined ? ` (tokens: ${formatUsage(usage)})` : ''}`;
-      if (toolLogMsg) toolLogMsg.delete();
+      if (toolLogMsg) toolLogMsg.delete().catch(() => {});
       const finalMsgs = await sendMessage(text, m, first);
       sentMessageIds.push(...finalMsgs.map(msg => msg.id));
 
@@ -439,6 +467,8 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
       error(m.id, ': An error occurred during processing\n', e);
       await m.reply(`ERROR:\n\`\`\`\n${e}\n\`\`\``);
     } finally {
+      clearInterval(typingTimer);
+      clearTimeout(idleTimer);
       --aiProcessingJobs;
       resolveNext();
     }
