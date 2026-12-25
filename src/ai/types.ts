@@ -9,6 +9,7 @@ export type AIEvent =
   | { type: 'reasoning-start' }
   | { type: 'reasoning-delta', text: string }
   | { type: 'done', messageIds: string[] }
+  | { type: 'event', text: string }
   | { type: 'usage', usage: {
       inputTokens: number,
       outputTokens: number,
@@ -17,8 +18,8 @@ export type AIEvent =
   | { type: 'notification', data: any }
   | { type: 'disconnected' }
   | { type: 'tool-call', data: Array<{
-      contentType: 'TEXT' | 'SUMMARY_TEXT',
-      textData: { text: string },
+      contentType: string,
+      textData?: { text: string },
     }> }
   | { type: 'tool-call-detail', data: {
       name: string,
@@ -33,6 +34,11 @@ export type AIEvent =
     } }
   | { type: 'image-thumbnail', url: string }
   | { type: 'image', url: string }
+  // SDK 0.1.21 の追加チャンク。bot では未使用で、agent/mod の default で無視される
+  | { type: 'annotation', data: Record<string, unknown> }
+  | { type: 'followup-filters', filters: string[] }
+  | { type: 'agent-step', data: unknown }
+  | { type: 'unknown', contentType: string, data: Record<string, unknown> }
   | { type: 'error', code: string, message: string, trace: {
       id: string,
       url: string,
