@@ -190,10 +190,27 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
     const channelKey = whMapFluxer[m.channelId] ? whMapFluxer[m.channelId].targetChannelID : m.channelId;
     const contextKey = `${channelKey}:${m.author.id}`;
 
-    if (m.content === `<@${DISCORD_USER_ID}> clear` || m.content === `<@${FLUXER_USER_ID}> clear`) {
+    // clear [追加指示]: セッションをリセットする。完全一致の clear だけでなく
+    // "<@bot> clear 指示" の形も受け付け、指示があればそれを新しい最初の依頼として処理する (#8)
+    const clearBases = [`<@${DISCORD_USER_ID}> clear`, `<@${FLUXER_USER_ID}> clear`];
+    let clearInstruction: string | null = null;
+    for (const base of clearBases) {
+      if (!m.content.startsWith(base)) continue;
+      const remainder = m.content.slice(base.length);
+      // "clear" の直後は末尾か空白区切り。clearxyz のような別語は clear コマンドとして扱わない
+      const separated = remainder === '' || remainder.trimStart().length !== remainder.length;
+      if (!separated) continue;
+      clearInstruction = remainder.trim();
+      break;
+    }
+    if (clearInstruction !== null) {
       chatStore.delete(contextKey);
-      await m.reply('chat context destroyed.');
-      return;
+      if (clearInstruction === '') {
+        await m.reply('chat context destroyed.');
+        return;
+      }
+      // 追加指示付き: "@bot clear" 自体を履歴・文脈に残さず、指示だけを依頼文として通常処理へ流す
+      m.content = clearInstruction;
     }
     if (m.content === `<@${DISCORD_USER_ID}> chatlist` || m.content === `<@${FLUXER_USER_ID}> chatlist`) {
       await m.reply(`job queue: \`{ waiting: ${aiWaitingJobs}, processing : ${aiProcessingJobs} }\`\ncontext list:\n\`\`\`json\n${JSON.stringify(Array.from(chatStore.entries()).map(([k, v]) => [k, v.provider, v.t.label]), null, 2)}\n\`\`\``);
