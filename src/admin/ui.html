@@ -21,18 +21,55 @@ th{color:var(--accent)}
 .kv dt{color:var(--accent)}
 .logs{font-family:monospace;font-size:12px;max-height:calc(100vh - 280px);min-height:200px;overflow:auto;background:var(--bg);padding:8px;border-radius:6px;border:1px solid var(--border)}
 .logs .error{color:var(--err)}.logs .warn{color:var(--warn)}.logs .info{color:var(--muted)}
+/* --- 改善: レイアウト・ボタン・バッジ・フォーム --- */
+header{flex-wrap:wrap;gap:8px 12px}
+header h1{font-size:17px;letter-spacing:.02em}
+.head-actions{margin-left:auto;display:flex;align-items:center;gap:8px}
+.head-actions input{width:220px}
+nav.tabs{padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--border);display:flex;gap:6px;flex-wrap:wrap;position:sticky;top:0;z-index:5}
+nav.tabs button{background:transparent;border:1px solid transparent;padding:6px 12px;border-radius:999px}
+nav.tabs button:hover{border-color:var(--border)}
+nav.tabs button.active{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+input,select,textarea{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font:inherit}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
+button{background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;font:inherit}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+button.danger{color:var(--err);border-color:var(--err)}
+button.small{padding:3px 8px;font-size:12px}
+.card h3{margin:0 0 10px;font-size:15px}
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.stat{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px}
+.stat .label{font-size:11px;color:var(--muted)}
+.stat .value{font-size:20px;font-weight:600;margin-top:2px}
+.form-grid{display:grid;grid-template-columns:140px 1fr;gap:8px 12px;align-items:center;font-size:13px}
+.form-grid label{color:var(--accent)}
+.form-grid .full{grid-column:1/-1}
+.row-actions{display:flex;gap:6px;flex-wrap:wrap}
+.badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid var(--border)}
+.badge.ok{color:var(--ok);border-color:var(--ok)}
+.badge.warn{color:var(--warn);border-color:var(--warn)}
+.badge.err{color:var(--err);border-color:var(--err)}
+.badge.muted{color:var(--muted)}
+tbody tr:hover{background:var(--bg)}
+td{vertical-align:top}
+.muted{color:var(--muted);font-size:12px}
+.detail{white-space:pre-wrap;font-size:12px;margin:0;max-height:420px;overflow:auto}
+@media (max-width:720px){.form-grid{grid-template-columns:1fr}.head-actions input{width:140px}main{padding:10px}}
 </style>
 </head>
 <body>
-<header><h1>瑞稀 管理パネル</h1><input id="token" placeholder="Bearer token" style="margin-left:auto" onchange="localStorage.token=this.value"><nav>
+<header><h1>瑞稀 管理パネル</h1><div class="head-actions"><label class="muted"><input type="checkbox" id="autorefresh" checked> 自動更新</label><input id="token" placeholder="Bearer token" onchange="localStorage.token=this.value"></div></header>
+<nav class="tabs">
 <button class="active" data-tab="status">ステータス</button>
-<button data-tab="sync">同期</button>
-<button data-tab="ai">AI 設定</button>
-<button data-tab="logs">ログ</button>
-<button data-tab="mcp">MCP</button>
-<button data-tab="channels">チャンネル</button>
 <button data-tab="jobs">ジョブ</button>
-</nav></header>
+<button data-tab="schedules">スケジュール</button>
+<button data-tab="channels">チャンネル</button>
+<button data-tab="mcp">MCP</button>
+<button data-tab="ai">AI 設定</button>
+<button data-tab="sync">同期</button>
+<button data-tab="logs">ログ</button>
+</nav>
 <div id="statusbar" style="padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--border);font-size:12px;color:var(--muted)"></div>
 <main>
 <section id="status"><div class="card"><h3>ランタイム</h3><div class="kv" id="runtime"></div></div><div class="card"><h3>会話一覧</h3><table id="sessions"><tr><th>キー</th><th>プロバイダ</th><th>ラベル</th></tr></table></div><div class="card"><h3>安価</h3><table id="ankas"><tr><th>target</th><th>count</th><th>channel</th><th>url</th></tr></table></div></section>
@@ -50,19 +87,41 @@ th{color:var(--accent)}
 <section id="jobs" hidden>
 <div class="card">
 <h3>バックグラウンドジョブ <small id="jobsSummary" style="color:var(--muted)"></small></h3>
-<div class="kv">
-<dt>type</dt><dd><select id="job_type"><option value="agent">agent (指示文を実行)</option><option value="index">index (チャンネルを読んで記憶に保存)</option></select></dd>
-<dt>provider</dt><dd><select id="job_provider"><option value="">既定</option><option value="openai">openai</option><option value="rakutenai">rakutenai</option></select></dd>
-<dt>channelId</dt><dd><input id="job_channel" placeholder="index は必須 / agent は任意 (ログを添える)"></dd>
-<dt>limit</dt><dd><input id="job_limit" type="number" value="100" min="1" max="200"></dd>
-<dt>prompt (agent)</dt><dd><textarea id="job_prompt" rows="3" style="width:100%" placeholder="エージェントへの指示 (Discord には送信されません)"></textarea></dd>
+<div class="form-grid">
+<label>type</label><select id="job_type" onchange="syncJobForm()"><option value="agent">agent (指示文を実行)</option><option value="index">index (チャンネルを読んで記憶に保存)</option><option value="dream">dream (サーバー全体を巡回して記憶に統合)</option></select>
+<label>provider</label><select id="job_provider"><option value="">既定</option><option value="openai">openai</option><option value="rakutenai">rakutenai</option></select>
+<label>guildId</label><input id="job_guild" placeholder="dream は必須">
+<label>channelId</label><input id="job_channel" placeholder="index は必須 / agent は任意 (ログを添える)">
+<label>limit</label><input id="job_limit" type="number" value="100" min="1" max="200">
+<label>prompt (agent)</label><textarea id="job_prompt" rows="3" style="width:100%" placeholder="エージェントへの指示 (Discord には送信されません)"></textarea>
 </div>
-<button onclick="enqueueJob()">発行</button>
+<div class="row-actions" style="margin-top:8px">
+<button class="primary" onclick="enqueueJob()">発行</button>
 <button onclick="clearJobs()">終了したジョブを消す</button>
-<p style="color:var(--muted);font-size:12px">出力は Discord に送られません。結果・ツール呼び出し・エラーは下の一覧に残ります。</p>
+</div>
+<p class="muted">出力は Discord に送られません。結果・ツール呼び出し・エラーは下の一覧に残ります。</p>
 <table id="jobsTable"><tr><th>ID</th><th>type</th><th>status</th><th>時間</th><th>結果 / エラー</th><th>操作</th></tr></table>
 </div>
-<div class="card"><h3>選択中のジョブ</h3><pre id="jobDetail" style="white-space:pre-wrap;font-size:12px;margin:0">（行をクリックすると詳細）</pre></div>
+<div class="card"><h3>選択中のジョブ</h3><pre id="jobDetail" class="detail">（行をクリックすると詳細）</pre></div>
+<section id="schedules" hidden>
+<div class="card">
+<h3>スケジュール <small id="schedulesSummary" style="color:var(--muted)"></small></h3>
+<div class="form-grid">
+<label>type</label><select id="sch_type"><option value="dream">dream (サーバー全体を巡回して記憶に統合)</option><option value="index">index (チャンネルを読んで記憶に保存)</option><option value="agent">agent (指示文を実行)</option></select>
+<label>guildId</label><input id="sch_guild" placeholder="dream/index で必須">
+<label>channelId</label><input id="sch_channel" placeholder="index は必須 / dream は不要">
+<label>provider</label><select id="sch_provider"><option value="">既定</option><option value="openai">openai</option><option value="rakutenai">rakutenai</option></select>
+<label>間隔 (時間)</label><input id="sch_hours" type="number" value="24" min="1" max="168">
+<label>有効</label><input id="sch_enabled" type="checkbox" checked>
+<label>prompt (agent)</label><textarea id="sch_prompt" rows="2" style="width:100%" placeholder="agent の指示"></textarea>
+</div>
+<div class="row-actions" style="margin-top:8px">
+<button class="primary" onclick="addSchedule()">登録</button>
+<button onclick="refreshSchedules()">更新</button>
+</div>
+<p class="muted">dream は guild 全体のテキストチャンネルを巡回し、memory に統合します。登録後は自動で間隔実行されます。</p>
+<table id="schedulesTable"><tr><th>ID</th><th>type</th><th>対象</th><th>間隔</th><th>状態</th><th>次回</th><th>前回</th><th>回数</th><th>操作</th></tr></table>
+</div>
 </section>
 </main>
 <script>
@@ -103,6 +162,7 @@ async function refresh(){
     tr.onclick=(e)=>{if(e.target.tagName!=='BUTTON')showJob(x.id);};
     jt.appendChild(tr);
   });
+  const schState=await api('/api/schedules');const scht=document.getElementById('schedulesTable');scht.innerHTML='<tr><th>ID</th><th>type</th><th>対象</th><th>間隔</th><th>状態</th><th>次回</th><th>前回</th><th>回数</th><th>操作</th></tr>';schState.schedules.forEach(x=>{const tr=document.createElement('tr');[x.id,x.request.type,x.request.guildId||x.request.channelId||'-',Math.round(x.intervalMs/3600000)+'h',x.enabled?'有効':'無効',x.nextRunAt?new Date(x.nextRunAt).toLocaleString():'-',x.lastRunAt?new Date(x.lastRunAt).toLocaleString():'-',x.runCount].forEach(c=>{const td=document.createElement('td');td.textContent=c;tr.appendChild(td);});const td=document.createElement('td');const runBtn=document.createElement('button');runBtn.textContent='今すぐ';runBtn.className='small';runBtn.onclick=async()=>{await fetch('/api/schedules/run',{method:'POST',headers:authHeaders(),body:JSON.stringify({id:x.id})});refresh();};td.appendChild(runBtn);const togBtn=document.createElement('button');togBtn.textContent=x.enabled?'無効化':'有効化';togBtn.className='small';togBtn.onclick=async()=>{await fetch('/api/schedules/toggle',{method:'POST',headers:authHeaders(),body:JSON.stringify({id:x.id,enabled:!x.enabled})});refresh();};td.appendChild(togBtn);const delBtn=document.createElement('button');delBtn.textContent='削除';delBtn.className='small danger';delBtn.onclick=async()=>{if(!confirm('削除しますか?'))return;await fetch('/api/schedules?id='+encodeURIComponent(x.id),{method:'DELETE',headers:authHeaders()});refresh();};td.appendChild(delBtn);tr.appendChild(td);scht.appendChild(tr);});
   const mc=await api('/api/mcp');const mct=document.getElementById('mcps');mct.innerHTML='<tr><th>名前</th><th>状態</th><th>ツール数</th><th>操作</th></tr>';mc.forEach(x=>{const tr=document.createElement('tr');[x.name,x.status,x.toolCount].forEach(c=>{const td=document.createElement('td');td.textContent=c;tr.appendChild(td);});const td=document.createElement('td');
 const cb=document.createElement('button');cb.textContent='接続';cb.onclick=()=>connectMcp(x.name);td.appendChild(cb);
 if(x.oauthRequired){const ob=document.createElement('button');ob.textContent='認証';ob.onclick=async()=>{const r=await fetch('/api/mcp/oauth',{method:'POST',headers:{'Authorization':'Bearer '+(localStorage.token||''),'Content-Type':'application/json'},body:JSON.stringify({name:x.name})});const j=await r.json();if(j.url)window.open(j.url,'_blank');};td.appendChild(ob);}
@@ -115,10 +175,16 @@ async function addMcp(){let headers;try{const v=document.getElementById('m_heade
 function resetMcpForm(){document.getElementById('m_name').value='';document.getElementById('m_name').readOnly=false;document.getElementById('m_url').value='';document.getElementById('m_cmd').value='';document.getElementById('m_tr').value='http';document.getElementById('m_headers').value='';document.getElementById('m_submit').textContent='追加';}
 async function connectMcp(name){await fetch('/api/mcp/connect',{method:'POST',headers:{'Authorization':'Bearer '+(localStorage.token||''),'Content-Type':'application/json'},body:JSON.stringify({name})});refresh();}
 function authHeaders(){return {'Authorization':'Bearer '+(localStorage.token||''),'Content-Type':'application/json'};}
-async function enqueueJob(){await fetch('/api/jobs',{method:'POST',headers:authHeaders(),body:JSON.stringify({type:document.getElementById('job_type').value,provider:document.getElementById('job_provider').value||undefined,channelId:document.getElementById('job_channel').value||undefined,limit:Number(document.getElementById('job_limit').value)||undefined,prompt:document.getElementById('job_prompt').value||undefined})});refresh();}
+async function enqueueJob(){const type=document.getElementById('job_type').value;const body={type,provider:document.getElementById('job_provider').value||undefined,limit:Number(document.getElementById('job_limit').value)||undefined,prompt:document.getElementById('job_prompt').value||undefined};const guild=document.getElementById('job_guild').value.trim();const channel=document.getElementById('job_channel').value.trim();if(guild)body.guildId=guild;if(channel)body.channelId=channel;await fetch('/api/jobs',{method:'POST',headers:authHeaders(),body:JSON.stringify(body)});refresh();}
+function syncJobForm(){const type=document.getElementById('job_type').value;document.getElementById('job_guild').placeholder=type==='dream'?'dream は必須':'任意';document.getElementById('job_channel').placeholder=type==='index'?'index は必須':'任意 (ログを添える)';}
 async function clearJobs(){await fetch('/api/jobs/clear',{method:'POST',headers:authHeaders()});refresh();}
+async function addSchedule(){const type=document.getElementById('sch_type').value;const guild=document.getElementById('sch_guild').value.trim();const channel=document.getElementById('sch_channel').value.trim();const provider=document.getElementById('sch_provider').value;const hours=Number(document.getElementById('sch_hours').value)||24;const enabled=document.getElementById('sch_enabled').checked;const prompt=document.getElementById('sch_prompt').value.trim();const request={type,provider:provider||undefined};if(guild)request.guildId=guild;if(channel)request.channelId=channel;if(prompt)request.prompt=prompt;await fetch('/api/schedules',{method:'POST',headers:authHeaders(),body:JSON.stringify({request,intervalMs:hours*3600000,enabled})});refresh();}
 async function showJob(id){const j=await api('/api/jobs?id='+encodeURIComponent(id));const lines=[`id: ${j.id}`,`type: ${j.type} / status: ${j.status}`,`provider: ${j.provider||'(既定)'}`,`channel: ${j.channelId||'-'}`,`開始: ${j.startedAt?new Date(j.startedAt).toLocaleString():'-'}`,j.finishedAt?`終了: ${new Date(j.finishedAt).toLocaleString()}`:'',j.usage?`usage: ${j.usage.inputTokens} in / ${j.usage.outputTokens} out${j.usage.cachedInputTokens!==undefined?` (${j.usage.cachedInputTokens} cached)`:''}`:'',j.tools?`tools: ${Object.entries(j.tools).map(([k,v])=>k+': '+v).join(', ')}`:'',j.error?`error: ${j.error}`:'',`prompt: ${j.prompt||'-'}`,'','--- イベント ---',...j.events.map(e=>`[${new Date(e.at).toLocaleTimeString()}] ${e.kind}: ${e.text}`),'',...(j.result?['--- 結果 ---',j.result]:[])];document.getElementById('jobDetail').textContent=lines.filter(Boolean).join('\n');}
-refresh();setInterval(refresh,5000);
+let autoRefreshTimer=null;
+function startAutoRefresh(){if(autoRefreshTimer)return;autoRefreshTimer=setInterval(refresh,5000);}
+function stopAutoRefresh(){if(autoRefreshTimer){clearInterval(autoRefreshTimer);autoRefreshTimer=null;}}
+const ar=document.getElementById('autorefresh');ar.checked=localStorage.autorefresh!=='0';ar.onchange=()=>{localStorage.autorefresh=ar.checked?'1':'0';if(ar.checked)startAutoRefresh();else stopAutoRefresh();};if(ar.checked)startAutoRefresh();
+refresh();
 </script>
 </body>
 </html>
