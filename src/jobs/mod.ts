@@ -133,7 +133,8 @@ const channelLog = async (channelId: string, limit: number): Promise<{ text: str
 const indexPrompt = (channelName: string, text: string): string =>
   `チャンネル #${channelName} の直近のログを読み、記憶に残すべき事実を memory ツールで保存してください。\n\n`
   + `- 人物の性格・立場・好み・関係、決まったこと、用語や由来、継続プロジェクトを、1 件 1 事実で保存する\n`
-  + `- 話題の人物・サーバー全体・出来事は scope: "guild"、話し相手本人の属性・嗜好だけ scope: "user" (subject はその人物 ID)。user 既定に流されない\n`
+  + `- 粒度は3つ: サーバー全体の決定・共有事実は scope: "guild"。このチャンネル固有の話題・決まり・文脈は scope: "channel" (channelId は自動で入るので省略)。個人のプロフィールは scope: "user" + subject にその人物の名前/ID (話し相手以外の第3者も可。別名は tags)。\n`
+  + `- user の既定 subject (background-job) に流されず、チャンネルの話題・出来事は guild か channel、人物プロフィールだけ user+subject に分ける。\n`
   + `- Notion のページ作成/更新・URL だけ・ボット自身の操作ログは保存しない。その奥にある耐久の事実 (決定・嗜好・関心・用語・人物像) を 1 件で書く\n`
   + `- 同じ出来事の日付違い・連作・言い換えを増やさない。変化や新情報は remember で追加せず、search で id を探して update で置換するか、古いものを forget してから入れる\n`
   + `- 1 事実は短く現在形で。長すぎると 300 字で切られる。日付は更新時刻が別に付くので、経緯上必要なければ本文に二重に書かない\n`
@@ -181,6 +182,7 @@ const execute = async (job: Job, signal: AbortSignal): Promise<JobOutcome> => {
   const jobMeta = {
     msg: {
       ...(job.guildId !== undefined && job.guildId !== '' ? { guild: { id: job.guildId } } : {}),
+      ...(job.channelId !== undefined && job.channelId !== '' ? { channel: { id: job.channelId } } : {}),
       author: { id: 'background-job' },
     },
   };

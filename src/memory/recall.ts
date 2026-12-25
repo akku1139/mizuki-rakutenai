@@ -13,6 +13,8 @@ export const MEMORY_BLOCK_CHARS = 1_200;
 export const MAX_SUBJECT_FACTS = 12;
 /** 語が当たった事実の上限 */
 export const MAX_MATCHED_FACTS = 8;
+/** 今いるチャンネルの事実として出す上限 */
+export const MAX_CHANNEL_FACTS = 6;
 
 /** 依頼文から想起の手がかりになる語を取り出す。日本語は単語境界が無いので 2 文字以上の連なりを使う */
 export const termsOf = (text: string): string[] => {
@@ -33,7 +35,8 @@ export const termsOf = (text: string): string[] => {
   return [...terms].slice(0, 30);
 };
 
-const haystack = (fact: MemoryFact): string => `${fact.text}\n${fact.tags.join('\n')}`.toLowerCase();
+const haystack = (fact: MemoryFact): string =>
+  `${fact.text}\n${fact.tags.join('\n')}\n${fact.subject ?? ''}\n${fact.channelId ?? ''}`.toLowerCase();
 
 /** 依頼文の語が、事実の本文かタグに当たるか */
 export const matches = (fact: MemoryFact, terms: readonly string[]): boolean => {
@@ -69,6 +72,8 @@ export interface RecallInput {
   userId: string;
   /** 今の依頼文 (名前や話題の手がかり) */
   text: string;
+  /** 今いるチャンネル。scope=channel の事実を優先する */
+  channelId?: string;
   maxChars?: number;
 }
 
@@ -85,7 +90,7 @@ export interface Recalled {
  * 事実を選ぶ。件数ではなく文字数で切る (ChatGPT が user memory を常駐させるときと同じ考え方)。
  * 新しいものほど前に出す。
  */
-export const recall = ({ memory, userId, text, maxChars = MEMORY_BLOCK_CHARS }: RecallInput): Recalled => {
+export const recall = ({ memory, userId, text, channelId, maxChars = MEMORY_BLOCK_CHARS }: RecallInput): Recalled => {
   const terms = termsOf(text);
   const byRecent = (a: MemoryFact, b: MemoryFact): number => b.updatedAt - a.updatedAt;
 
@@ -94,8 +99,13 @@ export const recall = ({ memory, userId, text, maxChars = MEMORY_BLOCK_CHARS }: 
     .filter(f => f.scope === 'user' && f.subject === userId && f.pinned !== true)
     .sort(byRecent)
     .slice(0, MAX_SUBJECT_FACTS);
+  // 今いるチャンネル固有の文脈。channelId が無い呼び出し (テスト・一部ジョブ) では空。
+  const channelFacts = channelId === undefined ? [] : memory.facts
+    .filter(f => f.scope === 'channel' && f.channelId === channelId && f.pinned !== true)
+    .sort(byRecent)
+    .slice(0, MAX_CHANNEL_FACTS);
   const matched = memory.facts
-    .filter(f => f.pinned !== true && !(f.scope === 'user' && f.subject === userId) && matches(f, terms))
+    .filter(f => f.pinned !== true && f.scope !== 'channel' && !(f.scope === 'user' && f.subject === userId) && matches(f, terms))
     .sort(byRecent)
     .slice(0, MAX_MATCHED_FACTS);
   const guild = memory.facts
@@ -120,6 +130,7 @@ export const recall = ({ memory, userId, text, maxChars = MEMORY_BLOCK_CHARS }: 
 
   for (const fact of pinned) push(fact, '重要');
   for (const fact of about) push(fact, '本人');
+  for (const fact of channelFacts) push(fact, 'チャンネル');
   for (const fact of matched) push(fact);
   for (const fact of guild) push(fact);
 
@@ -133,7 +144,10 @@ export const formatFacts = (facts: readonly MemoryFact[]): string => {
   return facts
     .map((f) => {
       const date = new Date(f.updatedAt).toISOString().slice(0, 10);
-      return `${f.id} (${date}) [${f.scope === 'guild' ? 'サーバー' : `ユーザー ${f.subject ?? '?'}`}] ${f.text}`
+      const scopeLabel = f.scope === 'guild' ? 'サーバー'
+        : f.scope === 'channel' ? `チャンネル ${f.channelId ?? f.subject ?? '?'}`
+        : `人物 ${f.subject ?? '?'}`;
+      return `${f.id} (${date}) [${scopeLabel}] ${f.text}`
         + `${f.tags.length > 0 ? ` (タグ: ${f.tags.join(', ')})` : ''}`
         + `${f.source !== undefined ? ` ${f.source}` : ''}`;
     })
@@ -162,9 +176,11 @@ export const MEMORY_TOOL_GUIDE = [
   '- 1 事実 1 行・現在形で短く (「〜は〜派」「〜を作っている」)。「〜と言った」の形にしない。',
   '  長すぎると 300 字で切られる。日付は更新時刻が別に付くので、経緯上必要なければ本文に (2026-11-04) を二重に書かない。',
   '',
-  'scope と更新:',
-  '- 話し相手**本人**の属性・嗜好・継続プロジェクトだけ scope: "user" (既定)。',
-  '- 話題の人物・サーバー全体・出来事は scope: "guild"。user の既定に流されない (subject はその人物 ID)。',
+  'scope と更新 (サーバー / チャンネル / 人物の3粒度):',
+  '- 話し相手**本人**の属性・嗜好・継続プロジェクトは scope: "user" (既定)。',
+  '- 特定チャンネル固有の話題・決まり・文脈は scope: "channel" (channelId は省略で現在のチャンネル)。',
+  '- 話題の第3者プロフィールは scope: "user" + subject にその人物の名前/ID (別名は tags)。',
+  '- サーバー全体の決定・設定・共有事実は scope: "guild"。user の既定に流されない。',
   '- 同じことを何度も保存しない。同じ文は 1 件にまとまるが、言い換えや更新は別 fact になりやすい。',
   '  search で id を探し、update で置換するか、古いものを forget してから入れる。同じ出来事の日付違い・連作を増やさない。',
   '- 自分が保存した事実は次の会話から自動で載る。読み直さなくてよい。',

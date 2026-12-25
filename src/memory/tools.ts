@@ -12,7 +12,8 @@ import { forgetFact, loadMemory, rememberFact, saveMemory, updateFact, type Memo
 // バックグラウンドジョブは meta 無し / 最小 meta で runAgent を回す。guild が無ければ undefined を返し、ツール側で「サーバー外」エラーにする。
 const guildIdOf = (meta: AIToolMeta | undefined): string | undefined => meta?.msg?.guild?.id;
 
-const asScope = (value: unknown): MemoryScope => (value === 'guild' ? 'guild' : 'user');
+const asScope = (value: unknown): MemoryScope =>
+  value === 'guild' ? 'guild' : value === 'channel' ? 'channel' : 'user';
 
 const tagsOf = (value: unknown): string[] => (typeof value === 'string' ? value.split(/[,、\s]+/) : Array.isArray(value) ? value.map(String) : [])
   .map(t => t.trim())
@@ -47,15 +48,16 @@ export const memoryTool: AITool = {
           type: 'object',
           properties: {
             text: { type: 'string', description: '事実 (1行・現在形)' },
-            scope: { type: 'string', enum: ['guild', 'user'] },
+            scope: { type: 'string', enum: ['guild', 'user', 'channel'] },
             subject: { type: 'string', description: 'scope が user のときの対象ユーザー ID' },
             tags: { type: 'string', description: '想起に使う名前・別名 (カンマ区切り)' },
           },
           required: ['text'],
         },
       },
-      scope: { type: 'string', enum: ['guild', 'user'], description: 'remember: 話し相手についてなら user、サーバー全体なら guild (既定 user)' },
-      subject: { type: 'string', description: 'remember: scope が user のときの対象ユーザー ID (既定は話し相手)' },
+      scope: { type: 'string', enum: ['guild', 'user', 'channel'], description: 'remember: 人物なら user、チャンネル固有なら channel、サーバー全体なら guild (既定 user)' },
+      subject: { type: 'string', description: 'remember: scope が user(person) のときの対象。話し相手は userId、第3者は名前/ID' },
+      channelId: { type: 'string', description: 'remember: scope=channel の対象チャンネル ID (省略時は現在のチャンネル)' },
       tags: { type: 'string', description: 'remember: 想起に使う名前・別名・話題 (カンマ区切り)' },
       query: { type: 'string', description: 'search / recall: 探す語 (複数はスペース区切り)' },
       limit: { type: 'number', description: 'search / recall: 返す最大件数 (既定 20)' },
@@ -88,9 +90,13 @@ export const memoryTool: AITool = {
         const subject = scope === 'user'
           ? String(item['subject'] ?? args['subject'] ?? meta.msg.author.id)
           : undefined;
+        const channelId = scope === 'channel'
+          ? String(item['channelId'] ?? args['channelId'] ?? (meta.msg as unknown as { channel?: { id?: string } }).channel?.id ?? '') || undefined
+          : undefined;
         const { fact, created } = rememberFact(memory, {
           scope,
           ...(subject !== undefined ? { subject } : {}),
+          ...(channelId !== undefined ? { channelId } : {}),
           text,
           tags: tagsOf(item['tags'] ?? args['tags']),
           ...(messageUrlOf(meta) !== undefined ? { source: messageUrlOf(meta)! } : {}),

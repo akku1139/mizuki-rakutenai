@@ -12,13 +12,16 @@
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 
-export type MemoryScope = 'guild' | 'user';
+// guild=サーバー全体, channel=特定チャンネル固有, user=人物プロフィール (話し相手/第3者。subject が人物キー)
+export type MemoryScope = 'guild' | 'user' | 'channel';
 
 export interface MemoryFact {
   id: string;
   scope: MemoryScope;
-  /** scope が user のときの対象ユーザー ID */
+  /** user(person) のときの対象。話し相手は userId、第3者は名前/別名キー */
   subject?: string;
+  /** scope が channel のときの Discord/Fluxer チャンネル ID */
+  channelId?: string;
   /** 1 行の事実 (現在形) */
   text: string;
   /** 想起に使う名前・別名・話題 */
@@ -85,7 +88,7 @@ export const loadMemory = async (guildId: string): Promise<GuildMemory> => {
 const isFact = (value: unknown): value is MemoryFact => {
   if (value === null || typeof value !== 'object') return false;
   const f = value as Partial<MemoryFact>;
-  return typeof f.id === 'string' && typeof f.text === 'string' && (f.scope === 'guild' || f.scope === 'user');
+  return typeof f.id === 'string' && typeof f.text === 'string' && (f.scope === 'guild' || f.scope === 'user' || f.scope === 'channel');
 };
 
 /** テスト用: 読み込み済みのキャッシュを捨てる */
@@ -112,6 +115,7 @@ export const trimFacts = (facts: MemoryFact[]): MemoryFact[] => {
 export interface RememberInput {
   scope: MemoryScope;
   subject?: string;
+  channelId?: string;
   text: string;
   tags?: string[];
   source?: string;
@@ -126,6 +130,7 @@ export const rememberFact = (memory: GuildMemory, input: RememberInput, now = Da
   const text = normalize(input.text).slice(0, MAX_FACT_CHARS);
   const existing = memory.facts.find(f => f.scope === input.scope
     && (f.subject ?? '') === (input.subject ?? '')
+    && (f.channelId ?? '') === (input.channelId ?? '')
     && sameText(f.text, text));
   const tags = [...new Set([...(input.tags ?? []), ...(existing?.tags ?? [])].map(t => normalize(t)).filter(Boolean))].slice(0, 20);
   if (existing !== undefined) {
@@ -140,6 +145,7 @@ export const rememberFact = (memory: GuildMemory, input: RememberInput, now = Da
     id: newFactId(),
     scope: input.scope,
     ...(input.subject !== undefined ? { subject: input.subject } : {}),
+    ...(input.channelId !== undefined ? { channelId: input.channelId } : {}),
     text,
     tags,
     ...(input.source !== undefined ? { source: input.source } : {}),
