@@ -9,7 +9,8 @@ import { log } from '../log.ts';
 import { formatFacts, matches, rankFacts, termsOf } from './recall.ts';
 import { forgetFact, loadMemory, rememberFact, saveMemory, updateFact, type MemoryScope } from './store.ts';
 
-const guildIdOf = (meta: AIToolMeta): string | undefined => meta.msg.guild?.id;
+// バックグラウンドジョブは meta 無し / 最小 meta で runAgent を回す。guild が無ければ undefined を返し、ツール側で「サーバー外」エラーにする。
+const guildIdOf = (meta: AIToolMeta | undefined): string | undefined => meta?.msg?.guild?.id;
 
 const asScope = (value: unknown): MemoryScope => (value === 'guild' ? 'guild' : 'user');
 

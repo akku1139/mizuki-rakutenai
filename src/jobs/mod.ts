@@ -176,7 +176,15 @@ const execute = async (job: Job, signal: AbortSignal): Promise<JobOutcome> => {
   const prefix = chat.setSystemPrompt == null ? systemPrompt : '';
 
   event(job, 'log', `${provider} / ${chat.label} で開始`);
-  const result = await runAgent(chat, [{ type: 'text', text: prefix + input }], undefined, {
+  // ジョブには Discord の msg/author/url が無い。memory ツールが guild を解決できるよう、
+  // ジョブの guildId だけを含む最小 meta を渡す (runAgent の meta は unknown 経由でツールへ渡る)。
+  const jobMeta = {
+    msg: {
+      ...(job.guildId !== undefined && job.guildId !== '' ? { guild: { id: job.guildId } } : {}),
+      author: { id: 'background-job' },
+    },
+  };
+  const result = await runAgent(chat, [{ type: 'text', text: prefix + input }], jobMeta, {
     signal,
     onEvent: (e) => {
       if (e.type === 'tool-call-detail') event(job, 'tool', `${e.data.name}${e.data.description !== '' ? ` (${e.data.description})` : ''}`);

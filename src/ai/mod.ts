@@ -29,6 +29,9 @@ import { getAitoolsSpec, refreshMcpTools } from './tools.ts';
 import { connectAllMcp } from './mcp-registry.ts';
 import type { AIEvent, ChatContents, ChatSession, ProviderName } from './types.ts';
 import { isProviderName, PROVIDERS } from './types.ts';
+// 循環 import: jobs/mod.ts もこのモジュールの createChatSession 等を import する。
+// enqueueJob は Discord イベントハンドラの実行時 (全モジュール初期化後) にだけ呼び、評価時には触らないため ESM live binding で安全。
+import { enqueueJob } from '../jobs/mod.ts';
 
 /** RakutenAIのThreadをChatSessionに適合させる */
 class RakutenAIChat implements ChatSession {
@@ -98,6 +101,13 @@ const defaultProvider = (): ProviderName => {
   const v = get(config, 'ai.defaultProvider', process.env['AI_PROVIDER'] ?? 'rakutenai');
   return isProviderName(v) ? v : 'rakutenai';
 };
+
+/** 自動 index ジョブの間引き: チャンネルごとの最終投入時刻 */
+const lastAutoIndexAt = new Map<string, number>();
+/** 同じチャンネルの自動 index は最低この間隔を空ける (ms)。連投・雑談でのジョブ連発と抽出 call コストを抑える */
+const AUTO_INDEX_INTERVAL_MS = 15 * 60 * 1000;
+/** 自動 index で読む直近ログ件数 (手動 index の既定 100 より軽い) */
+const AUTO_INDEX_LIMIT = 30;
 
 /**
  * チャンネルごとの新しいセッションを作る。
@@ -493,6 +503,26 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
 
       // 今回のメッセージIDを保存
       entry.lastIds = sentMessageIds;
+
+      // 能動的な memory ツール呼び出しに依存しない非同期の記憶化 (ChatGPT の Dreaming 的な事後統合)。
+      // 返信は既に送信済み。ジョブキューへ投入するだけで本線の応答・キュー解放をブロックしない。
+      // memory ツールは openai プロバイダ専用のため rakutenai ターンは対象外 (rakutenai には memory 実装しない方針)。
+      const autoGuildId = m.guild?.id;
+      if (chat.label === 'openai' && autoGuildId !== undefined && result.error === undefined) {
+        const channelId = m.channel.id;
+        const now = Date.now();
+        const last = lastAutoIndexAt.get(channelId) ?? 0;
+        if (now - last >= AUTO_INDEX_INTERVAL_MS) {
+          try {
+            enqueueJob({ type: 'index', channelId, guildId: autoGuildId, provider: 'openai', limit: AUTO_INDEX_LIMIT });
+            lastAutoIndexAt.set(channelId, now);
+            log(`auto index: enqueued memory extraction for channel ${channelId}`);
+          } catch (e) {
+            // 自動投入の失敗で返信済みの本線ターンをエラー応答にしない
+            error('auto index enqueue failed:', e);
+          }
+        }
+      }
 
     } catch (e) {
       error(m.id, ': An error occurred during processing\n', e);
