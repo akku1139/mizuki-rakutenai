@@ -49,7 +49,8 @@ export const memoryTool: AITool = {
           properties: {
             text: { type: 'string', description: '事実 (1行・現在形)' },
             scope: { type: 'string', enum: ['guild', 'user', 'channel'] },
-            subject: { type: 'string', description: 'scope が user のときの対象ユーザー ID' },
+            subject: { type: 'string', description: 'scope が user(person) のときの対象。話し相手は userId、第3者は名前/ID' },
+            channelId: { type: 'string', description: 'scope=channel の対象チャンネル ID (省略時は現在のチャンネル)' },
             tags: { type: 'string', description: '想起に使う名前・別名 (カンマ区切り)' },
           },
           required: ['text'],
