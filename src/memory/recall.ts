@@ -41,6 +41,28 @@ export const matches = (fact: MemoryFact, terms: readonly string[]): boolean => 
   return terms.some(term => hay.includes(term));
 };
 
+/**
+ * 検索ヒットを関連度っぽい順に並べる。常駐注入 (recall) のバケット順とは別で、
+ * search ツールが「古い順に slice されて新しい一致が切られる」のを防ぐ簡易スコア。
+ * タグ一致を強く、pinned・本人の事実を少し優遇し、同点なら新しいものを前に出す。
+ */
+export const rankFacts = (facts: readonly MemoryFact[], terms: readonly string[], userId?: string): MemoryFact[] => {
+  const score = (f: MemoryFact): number => {
+    const text = f.text.toLowerCase();
+    const tags = f.tags.map(t => t.toLowerCase());
+    let s = 0;
+    for (const term of terms) {
+      if (tags.some(t => t === term)) s += 4;
+      else if (tags.some(t => t.includes(term))) s += 2;
+      if (text.includes(term)) s += 2;
+    }
+    if (f.pinned === true) s += 3;
+    if (userId !== undefined && f.scope === 'user' && f.subject === userId) s += 2;
+    return s;
+  };
+  return [...facts].sort((a, b) => score(b) - score(a) || b.updatedAt - a.updatedAt);
+};
+
 export interface RecallInput {
   memory: GuildMemory;
   /** 話している相手 (Discord のユーザー ID) */
@@ -109,9 +131,12 @@ export const recall = ({ memory, userId, text, maxChars = MEMORY_BLOCK_CHARS }: 
 export const formatFacts = (facts: readonly MemoryFact[]): string => {
   if (facts.length === 0) return '記憶に該当する事実はありません。';
   return facts
-    .map(f => `${f.id} [${f.scope === 'guild' ? 'サーバー' : `ユーザー ${f.subject ?? '?'}`}] ${f.text}`
-      + `${f.tags.length > 0 ? ` (タグ: ${f.tags.join(', ')})` : ''}`
-      + `${f.source !== undefined ? ` ${f.source}` : ''}`)
+    .map((f) => {
+      const date = new Date(f.updatedAt).toISOString().slice(0, 10);
+      return `${f.id} (${date}) [${f.scope === 'guild' ? 'サーバー' : `ユーザー ${f.subject ?? '?'}`}] ${f.text}`
+        + `${f.tags.length > 0 ? ` (タグ: ${f.tags.join(', ')})` : ''}`
+        + `${f.source !== undefined ? ` ${f.source}` : ''}`;
+    })
     .join('\n');
 };
 
@@ -120,19 +145,28 @@ export const MEMORY_TOOL_GUIDE = [
   'このサーバーには 2 段の記憶がある。使い分けること。',
   '',
   '1. memory ツール — 短い事実の索引。毎ターン自動でプロンプトに載る (抜粋)。',
-  '   知ったらすぐ `memory` の remember で 1 行ずつ保存する。',
-  '   例: { "action": "remember", "facts": [{ "text": "たこは Rust 派 (2026-10 時点)", "tags": "たこ,Rust" }] }',
+  '   知ったら返信の前に remember / update で 1 行ずつ保存する (ツール結果の後に返信すればよい)。',
+  '   例: { "action": "remember", "facts": [{ "text": "たこは Rust 派", "tags": "たこ,Rust" }] }',
   '   例: { "action": "remember", "text": "サーバーの本番は Evex", "scope": "guild" }',
+  '   変化・言い換え・新情報は remember で増やさず、action: "update" (id と text) で置換する。',
   '2. Notion (MCP ツール) — 長い記録の置き場。人物ページ、経緯、一覧、引用。',
   '   プロンプトに載っているのは memory の抜粋だけなので、**詳しい話は Notion を検索して読む**。',
   '   覚えておきたいことを詳しく書くときも Notion に書く (memory には 1 行の索引だけ置く)。',
   '',
-  '記録のしかた:',
-  '- 対象: 人物の性格・立場・好み・関係、決まったこと、用語や由来、プロジェクト。',
+  '何を保存するか:',
+  '- 人物の性格・立場・好み・関係、決まったこと、用語や由来、継続プロジェクト。',
   '- 保存しない: 挨拶・相槌・その場限りの雑談・推測・機微情報 (連絡先、本名、住所など)。',
+  '- **ボット自身の操作ログや Notion の更新ミラーは保存しない**。「Notion にページを作った/URL だけ」',
+  '  「○○を詳細化した」といった外部ツールへの書き込み記録は Notion 側に既にある。',
+  '  保存するなら、その奥にある耐久の事実 (決定・嗜好・関心・用語・人物像) を 1 件で書く。',
   '- 1 事実 1 行・現在形で短く (「〜は〜派」「〜を作っている」)。「〜と言った」の形にしない。',
-  '- 話し相手についてなら scope: "user" (既定)、サーバー全体なら "guild"。',
-  '- 同じことを何度も保存しない (同じ文は 1 件にまとまる)。',
+  '  長すぎると 300 字で切られる。日付は更新時刻が別に付くので、経緯上必要なければ本文に (2026-11-04) を二重に書かない。',
+  '',
+  'scope と更新:',
+  '- 話し相手**本人**の属性・嗜好・継続プロジェクトだけ scope: "user" (既定)。',
+  '- 話題の人物・サーバー全体・出来事は scope: "guild"。user の既定に流されない (subject はその人物 ID)。',
+  '- 同じことを何度も保存しない。同じ文は 1 件にまとまるが、言い換えや更新は別 fact になりやすい。',
+  '  search で id を探し、update で置換するか、古いものを forget してから入れる。同じ出来事の日付違い・連作を増やさない。',
   '- 自分が保存した事実は次の会話から自動で載る。読み直さなくてよい。',
   '- 記録の置き場 (Notion) や記憶の仕組みの話は会話に出さない。使うのは積極的に。',
   '- 過去の話題を出すときは、根拠のメッセージ URL を添える。',

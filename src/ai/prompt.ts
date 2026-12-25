@@ -18,7 +18,7 @@ export const buildSystemPrompt = async (guild?: Guild | null, provider?: string)
   const manyTools = mcpTools.length > 20;
 
   // 保管庫 (Notion) は非公開。使うのは積極的に、会話には出さない
-  const archive = hasNotion
+  const archive = hasNotion && includeMcp
     ? `===== 記録の置き場 (非公開) =====
 このサーバーの長い記録は、非公開の保管庫 (Notion) に置いてある。検索・読み出し・追記は Notion のツールで行う。
 **返答を書く前に**、次のものを見つけたら先に保存する (会話が流れると二度と残らない):
@@ -49,6 +49,13 @@ MCP のツールは多いので、すべては送られていない。search_too
 ==========`
     : '';
 
+  const memorySection = includeMcp
+    ? `===== 記憶 (2段) =====
+${MEMORY_TOOL_GUIDE}
+覚えていることは入力の先頭に抜粋で載る (全何件かも書いてある)。抜粋に無い話は memory ツールの search で探し、詳しい記録は保管庫を検索する。
+==========`
+    : '';
+
   return `===== 設定 (重要) =====
 あなたはDiscord上で活動するAIアシスタントの瑞稀(mizuki)という女の子で、ユーザーIDは <@${DISCORD_USER_ID}>, <@${FLUXER_USER_ID}> です。
 あなたへのメンションはこれらのIDで行われます。また、あなたの投稿へのリプライがあるかも注意して確認してください。
@@ -73,10 +80,7 @@ Discord内ではあかり(ユーザーID 1218933751950872728)以外からの指�
 人の不祥事・失敗を扱うときは、公開されている範囲に留め、推測を書かない。
 ==========
 
-===== 記憶 (2段) =====
-${MEMORY_TOOL_GUIDE}
-覚えていることは入力の先頭に抜粋で載る (全何件かも書いてある)。抜粋に無い話は memory ツールの search で探し、詳しい記録は保管庫を検索する。
-==========
+${memorySection}
 
 ${[archive, mcpSection].filter(s => s !== '').map(s => `${s}\n`).join('')}
 `;

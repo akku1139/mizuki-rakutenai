@@ -31,6 +31,10 @@ export interface MemoryFact {
   pinned?: boolean;
   /** Notion 上のページ ID (同期している場合) */
   notionPageId?: string;
+  /** updateFact で置き換えられたときの、更新前の本文 (直近1件) */
+  previousText?: string;
+  /** この fact を置き換えた新しい fact の id (supersede 関係をたどる用) */
+  supersededBy?: string;
 }
 
 export interface GuildMemory {
@@ -145,6 +149,51 @@ export const rememberFact = (memory: GuildMemory, input: RememberInput, now = Da
   };
   memory.facts.push(fact);
   return { fact, created: true };
+};
+
+export interface UpdatePatch {
+  text?: string;
+  tags?: string[];
+  scope?: MemoryScope;
+  subject?: string;
+  pinned?: boolean;
+  source?: string;
+}
+
+/**
+ * id で既存の事実を更新する。rememberFact の「同じ文ならマージ」と違い、
+ * 言い換え・新情報への置換を明示的に行う。旧本文は previousText に残す。
+ * id の fact が無ければ undefined。
+ */
+export const updateFact = (
+  memory: GuildMemory,
+  id: string,
+  patch: UpdatePatch,
+  now = Date.now(),
+): MemoryFact | undefined => {
+  const fact = memory.facts.find(f => f.id === id);
+  if (fact === undefined) return undefined;
+  if (patch.text !== undefined) {
+    const next = normalize(patch.text).slice(0, MAX_FACT_CHARS);
+    if (next !== '' && next !== fact.text) {
+      fact.previousText = fact.text;
+      fact.text = next;
+    }
+  }
+  if (patch.tags !== undefined) {
+    fact.tags = [...new Set(patch.tags.map(t => normalize(t)).filter(Boolean))].slice(0, 20);
+  }
+  if (patch.scope !== undefined) {
+    fact.scope = patch.scope;
+    if (patch.scope === 'guild') delete fact.subject;
+    else if (patch.subject !== undefined) fact.subject = patch.subject;
+  } else if (patch.subject !== undefined && fact.scope === 'user') {
+    fact.subject = patch.subject;
+  }
+  if (patch.pinned !== undefined) fact.pinned = patch.pinned;
+  if (patch.source !== undefined) fact.source = patch.source;
+  fact.updatedAt = now;
+  return fact;
 };
 
 /** id か本文の一致で消す */
