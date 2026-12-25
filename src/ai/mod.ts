@@ -154,10 +154,18 @@ const sendMessage = async (text: string, m: OmitPartialGroupDMChannel<Message>, 
 
   for(const part of parts) {
     if(first) {
-      sentMessages.push(await m.reply(part));
+      // 最初の1通は reply。本文の @everyone/ロール/他ユーザー通知は parse:[] で防ぎ、reply 先の通知だけ repliedUser で残す
+      sentMessages.push(await m.reply({
+        content: part,
+        allowedMentions: { parse: [], repliedUser: true },
+      }));
       first = false;
     } else {
-      sentMessages.push(await m.channel.send(part));
+      // 2通目以降は単体の channel.send。reply 参照が無いので repliedUser は効かない
+      sentMessages.push(await m.channel.send({
+        content: part,
+        allowedMentions: { parse: [] },
+      }));
     }
   }
 
