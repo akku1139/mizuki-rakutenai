@@ -101,6 +101,51 @@ test('suppressEmbeds wraps bare URLs and markdown links, but not code', () => {
     '両方 <https://a.example/> と [b](<https://b.example/>)');
 });
 
+test('suppressEmbeds does not wrap the label when it is itself a URL (#48)', () => {
+  assert.equal(
+    suppressEmbeds('[https://github.com/tqmane](https://github.com/tqmane)'),
+    '[https://github.com/tqmane](<https://github.com/tqmane>)',
+  );
+  assert.equal(
+    suppressEmbeds('たまねのGitHubは [https://github.com/tqmane](https://github.com/tqmane) だよ。'),
+    'たまねのGitHubは [https://github.com/tqmane](<https://github.com/tqmane>) だよ。',
+  );
+  // すでに <...> で囲まれた Discord リンクはそのまま (ラベルも dest も二重にしない)
+  assert.equal(
+    suppressEmbeds('[vyline](<https://discord.com/channels/@me/1437420093259907175/1565676859423719485>)'),
+    '[vyline](<https://discord.com/channels/@me/1437420093259907175/1565676859423719485>)',
+  );
+});
+
+test('suppressEmbeds keeps balanced parens inside a link URL (#23)', () => {
+  assert.equal(
+    suppressEmbeds('[wiki.postmarketos.org](https://wiki.postmarketos.org/wiki/OnePlus_6T_(oneplus-fajita))'),
+    '[wiki.postmarketos.org](<https://wiki.postmarketos.org/wiki/OnePlus_6T_(oneplus-fajita)>)',
+  );
+  // モデル出力にあった **([...](...)))** の形。括弧の対応を保って <> で囲む
+  assert.equal(
+    suppressEmbeds('**([wiki.postmarketos.org](https://wiki.postmarketos.org/wiki/OnePlus_6T_(oneplus-fajita)))**'),
+    '**([wiki.postmarketos.org](<https://wiki.postmarketos.org/wiki/OnePlus_6T_(oneplus-fajita)>))**',
+  );
+  // 裸 URL でも括弧を URL の一部として含める
+  assert.equal(
+    suppressEmbeds('see https://en.wikipedia.org/wiki/Foo_(bar) now'),
+    'see <https://en.wikipedia.org/wiki/Foo_(bar)> now',
+  );
+});
+
+test('suppressEmbeds is idempotent on the fixed URL cases', () => {
+  for (const input of [
+    '[https://github.com/tqmane](https://github.com/tqmane)',
+    '**([wiki.postmarketos.org](https://wiki.postmarketos.org/wiki/OnePlus_6T_(oneplus-fajita)))**',
+    'see https://en.wikipedia.org/wiki/Foo_(bar) now',
+    'already <https://github.com/> and [b](<https://b.example/>)',
+  ]) {
+    const once = suppressEmbeds(input);
+    assert.equal(suppressEmbeds(once), once, input);
+  }
+});
+
 test('numberMessageLinks replaces message links with numbered references', () => {
   const a = 'https://discord.com/channels/1/2/3';
   const b = 'https://discord.com/channels/1/2/4';

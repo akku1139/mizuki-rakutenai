@@ -123,16 +123,150 @@ export const numberMessageLinks = (text: string): string => {
  * Discord に送る前に URL を `<...>` で囲み、リンクのプレビュー (embed) を出さない。
  *
  * - コードブロックとインラインコードの中は触らない
- * - `[text](url)` は `[text](<url>)` に
+ * - `[text](url)` は `[text](<url>)` に。ラベルが URL でもラベル側は囲まない (#48)
  * - 裸の URL は `<url>` に (すでに囲んであるものは二重にしない)
+ * - URL 内の `()` は対応を数えて含める (Wikipedia の `OnePlus_6T_(fajita)` など, #23)
  * - 末尾の句読点は URL に含めない
  */
+
+const URL_START = /^https?:\/\//;
+/** URL の末尾に付いた文句の句読点。URL 本体には含めない */
+const TRAILING_PUNCT = '.,;:!?、。';
+
+/**
+ * コード以外の部分を 1 パスで処理する。
+ * Markdown リンクと裸の URL を構造的に読み、ラベル内 URL の二重ラップ (#48) と
+ * URL 内括弧の誤切断 (#23) を防ぐ。
+ */
+const suppressSegment = (src: string): string => {
+  // 範囲外アクセスを '' に正規化する (noUncheckedIndexedAccess 対応)
+  const at = (k: number): string => src[k] ?? '';
+  const isHttpAt = (k: number): boolean =>
+    src.startsWith('http://', k) || src.startsWith('https://', k);
+
+  let out = '';
+  let i = 0;
+  const n = src.length;
+
+  while (i < n) {
+    // すでに <...> で囲まれた URL はそのまま通す (二重ラップしない)
+    if (at(i) === '<' && isHttpAt(i + 1)) {
+      const close = src.indexOf('>', i + 1);
+      if (close !== -1) {
+        out += src.slice(i, close + 1);
+        i = close + 1;
+        continue;
+      }
+    }
+
+    // Markdown リンク [label](dest)
+    if (at(i) === '[') {
+      const labelEnd = src.indexOf(']', i + 1);
+      if (labelEnd !== -1 && at(labelEnd + 1) === '(') {
+        const label = src.slice(i + 1, labelEnd);
+        const afterOpen = labelEnd + 2; // 開き '(' の次
+        let dest = '';
+        let linkEnd = -1; // 閉じ ')' の位置
+
+        if (at(afterOpen) === '<') {
+          // [label](<dest>) のすでに囲まれた形。'>' までを dest として読む
+          const angleEnd = src.indexOf('>', afterOpen + 1);
+          if (angleEnd !== -1) {
+            const inside = src.slice(afterOpen + 1, angleEnd);
+            let j = angleEnd + 1;
+            while (/\s/.test(at(j))) j++;
+            if (at(j) === ')' && URL_START.test(inside)) {
+              dest = inside;
+              linkEnd = j;
+            }
+          }
+        } else {
+          // 括弧の対応を数えながら閉じ ')' を探す。URL 内の () は dest に含める
+          let depth = 1; // Markdown の開き '('
+          let j = afterOpen;
+          let ok = true;
+          while (j < n) {
+            const c = at(j);
+            if (/\s/.test(c) || c === '<' || c === '>' || c === '"' || c === "'") {
+              ok = false; // 空白や引用符を含む dest は素朴なリンクではない
+              break;
+            }
+            if (c === '(') {
+              depth++;
+              j++;
+              continue;
+            }
+            if (c === ')') {
+              if (depth === 1) break; // リンクを閉じる ')'。dest には含めない
+              depth--;
+              j++;
+              continue;
+            }
+            j++;
+          }
+          if (ok && j < n && at(j) === ')' && URL_START.test(src.slice(afterOpen, j))) {
+            dest = src.slice(afterOpen, j);
+            linkEnd = j;
+          }
+        }
+
+        if (linkEnd !== -1) {
+          // ラベルはそのまま。dest だけを <...> で囲む (ラベル内 URL は触らない)
+          out += `[${label}](<${dest}>)`;
+          i = linkEnd + 1;
+          continue;
+        }
+        // リンクとして解釈できなかった: '[' を文字通り出力してやり直す
+      }
+    }
+
+    // 裸の URL
+    if (isHttpAt(i)) {
+      let j = i;
+      let depth = 0;
+      while (j < n) {
+        const c = at(j);
+        if (/\s/.test(c) || c === '<' || c === '>' || c === ']') break;
+        if (c === '(') {
+          depth++;
+          j++;
+          continue;
+        }
+        if (c === ')') {
+          if (depth === 0) break; // 対応しない ')' は文章側に残す
+          depth--;
+          j++;
+          continue;
+        }
+        j++;
+      }
+      let url = src.slice(i, j);
+      let tail = '';
+      while (url.length > 0) {
+        const last = url[url.length - 1];
+        if (last === undefined || !TRAILING_PUNCT.includes(last)) break;
+        tail = last + tail;
+        url = url.slice(0, -1);
+      }
+      if (url.length > 0) {
+        out += `<${url}>${tail}`;
+        i = j;
+        continue;
+      }
+    }
+
+    // それ以外は1文字ずつコピー
+    out += at(i);
+    i++;
+  }
+  return out;
+};
+
 export const suppressEmbeds = (text: string): string =>
   text
     .split(/(```[\s\S]*?```|`[^`\n]*`)/g)
-    .map((part, index) => (index % 2 === 1 ? part : part
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s>)]+)\)/g, '[$1](<$2>)')
-      .replace(/(?<![<(])(https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?、。])/g, '<$1>')))
+    .map((part: string, index: number): string =>
+      index % 2 === 1 ? part : suppressSegment(part))
     .join('');
 
 export const isEffectivelyEmpty = (text: string): boolean => {
