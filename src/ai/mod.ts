@@ -87,6 +87,10 @@ interface ChatEntry {
   q: Promise<void>,
   lastIds: Snowflake[],
   provider: ProviderName,
+  /** 現在実行中のターンの中断用 (#41/#1) */
+  controller?: AbortController,
+  /** clear/aimodel で破棄された世代。キュー待ちの古いジョブを実行せず drain する */
+  dead?: boolean,
 }
 
 /** 既定のプロバイダ (env: AI_PROVIDER、未指定なら rakutenai) */
@@ -147,6 +151,22 @@ const chatStore = new Map<string, ChatEntry>();
 let aiWaitingJobs = 0;
 let aiProcessingJobs = 0;
 
+/**
+ * 実行中/待機中のターンを持つセッションを安全に捨てる (#41)。
+ * 実行中なら abort し、古い世代を dead にしてキュー待ちを drain させ、Map から消す。
+ * clear/aimodel が実行中ジョブと衝突して直列化が壊れるのを防ぐ。
+ */
+const resetEntry = (contextKey: string): ChatEntry | undefined => {
+  const old = chatStore.get(contextKey);
+  if (old) {
+    old.dead = true;
+    old.controller?.abort();
+    warn('reset session, aborting active turn:', contextKey);
+  }
+  chatStore.delete(contextKey);
+  return old;
+};
+
 const sendMessage = async (text: string, m: OmitPartialGroupDMChannel<Message>, first: boolean): Promise<Message[]> => {
   const parts = splitLongString(suppressEmbeds(numberMessageLinks(text.replace(/^####+ /gm, '### '))), 1500);
 
@@ -204,7 +224,7 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
       break;
     }
     if (clearInstruction !== null) {
-      chatStore.delete(contextKey);
+      resetEntry(contextKey);
       if (clearInstruction === '') {
         await m.reply('chat context destroyed.');
         return;
@@ -232,7 +252,7 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
       }
       try {
         await setUserProvider(m.author.id, p); // 永続化
-        chatStore.delete(contextKey);          // 履歴はリセットして新モデルで開始
+        resetEntry(contextKey);                // 実行中ターンを abort し履歴をリセットして新モデルで開始
         await m.reply(`AI model switched to \`${p}\`. chat context was reset.`);
       } catch (e) {
         await m.reply(`failed to switch: ${e}`);
@@ -268,9 +288,16 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
       ++aiProcessingJobs;
       info(m.id, ': start');
 
+      // clear/aimodel で捨てられた世代のキュー待ちジョブは実行せず、キューを次へ流す (#41)
+      if (entry.dead) {
+        info(m.id, ': skip stale queued turn after session reset');
+        return;
+      }
+
       // 無進捗でストリームが詰まっても abort して runAgent を終了させ、
       // finally でキューを必ず解放する (#1)。jobs の AbortController と同じ方式。
       turnController = new AbortController();
+      entry.controller = turnController;
       const IDLE_TIMEOUT_MS = 120_000;
       const armIdle = () => {
         if (idleTimer) clearTimeout(idleTimer);
@@ -449,7 +476,10 @@ const aiHandler = async (m: OmitPartialGroupDMChannel<Message<boolean>>) => {
 
       if (result.aborted) {
         if (toolLogMsg) toolLogMsg.delete().catch(() => {});
-        await m.reply('応答がタイムアウトしたため中断しました。もう一度お試しください。').catch(() => {});
+        // clear/aimodel による abort ならコマンド側が応答済み。タイムアウト時のみ通知する
+        if (!entry.dead) {
+          await m.reply('応答がタイムアウトしたため中断しました。もう一度お試しください。').catch(() => {});
+        }
         return;
       }
 
