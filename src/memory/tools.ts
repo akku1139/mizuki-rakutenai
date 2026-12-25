@@ -140,9 +140,12 @@ export const memoryTool: AITool = {
         const needle = key.toLowerCase();
         const hits = memory.facts.filter(f => f.text.toLowerCase().includes(needle));
         if (hits.length > 1) {
+          // AIToolResult の失敗側は { error: string } のみ。構造化配列を足さず、候補は本文に列挙する。
+          const list = hits.slice(0, 10)
+            .map(f => `${f.id}: ${f.text.slice(0, 60)}`)
+            .join(' / ');
           return [false, {
-            error: `「${key}」は ${hits.length} 件に当たります。id で指定してください`,
-            candidates: hits.slice(0, 10).map(f => ({ id: f.id, text: f.text.slice(0, 80) })),
+            error: `「${key}」は ${hits.length} 件に当たります。id で指定してください。候補: ${list}`,
           }];
         }
       }
