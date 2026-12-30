@@ -20,7 +20,9 @@ export const loadPrefs = async (): Promise<void> => {
   }
 };
 
-export const getUserProvider = (userId: string): ProviderName | undefined => prefs.get(userId);
+// export const getUserProvider = (userId: string): ProviderName | undefined => prefs.get(userId);
+// いろいろあってOpenAIとめる
+export const getUserProvider = (_userId: string): ProviderName | undefined => 'rakutenai';
 export const getAllPrefs = (): Record<string, ProviderName> => Object.fromEntries(prefs);
 
 export const setUserProvider = async (userId: string, provider: ProviderName): Promise<void> => {
