@@ -4,6 +4,8 @@ import { log, error } from '../log.ts';
 /// Bridges channels between Discord and Fluxer via webhooks.
 
 import {
+  ChannelType,
+  ThreadAutoArchiveDuration,
   WebhookClient,
   type Client,
   type Guild,
@@ -19,7 +21,16 @@ import {
 import { discord, fluxer } from '../clients.ts';
 import { config, get } from '../config.ts';
 import { hiResAvatar } from '../utils.ts';
-import { saveWhMap, whMapDiscord, whMapFluxer, type WebhookLink } from './state.ts';
+import {
+  getPairedThread,
+  linkThreads,
+  saveThreadPairs,
+  saveWhMap,
+  unlinkThread,
+  whMapDiscord,
+  whMapFluxer,
+  type WebhookLink,
+} from './state.ts';
 
 // TODO:
 // m.type === MessageType.UserJoin
@@ -63,13 +74,71 @@ const convertEmojis = (content: string, target: Guild | undefined): string =>
 const stickerLinks = (stickers: Message['stickers']): string =>
   [...stickers.values()].map(s => `\n${s.url}`).join('');
 
+/** ペアのスレッドを作ったときに置く最初の投稿。転送しないよう他と区別できる文面にしてある */
+const THREAD_NOTICE = '-# ↔ スレッドを連携しました';
+
+/** スレッドの中のメッセージなら、親チャンネルの同期設定を返す */
+const linkFor = (whMap: Record<string, WebhookLink>, c: Client, channelId: Snowflake): WebhookLink | undefined => {
+  const wh = whMap[channelId];
+  if (wh !== undefined) return wh;
+  const ch = c.channels.cache.get(channelId);
+  return ch?.isThread() ? whMap[ch.parentId ?? ''] : undefined;
+};
+
+/** 同期先のチャンネルに対応するスレッドを作る。フォーラム系は最初の投稿が必須なので THREAD_NOTICE を入れる */
+const createPairedThread = async (c: Client, channelId: Snowflake, name: string): Promise<Snowflake | undefined> => {
+  const ch = await c.channels.fetch(channelId).catch(() => null);
+  if (ch === null || !('threads' in ch)) return undefined;
+  try {
+    const t = ch.type === ChannelType.GuildForum || ch.type === ChannelType.GuildMedia
+      ? await ch.threads.create({ name, message: { content: THREAD_NOTICE } })
+      : await (ch as TextChannel).threads.create({ name, type: ChannelType.PublicThread, autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek });
+    return t.id;
+  } catch (e) {
+    error('failed to create a paired thread:', e);
+    return undefined;
+  }
+};
+
+/** ペアのスレッド ID を返す。無ければ作る。連投などで同時に来ても1つだけ作る */
+const pendingThreads = new Map<Snowflake, Promise<Snowflake | undefined>>();
+const pairedThread = (
+  c: Client,
+  side: 'discord' | 'fluxer',
+  srcThread: { id: Snowflake, name: string },
+  targetChannelId: Snowflake,
+): Promise<Snowflake | undefined> => {
+  const existing = getPairedThread(srcThread.id);
+  if (existing !== undefined) return Promise.resolve(existing);
+  let p = pendingThreads.get(srcThread.id);
+  if (p === undefined) {
+    p = createPairedThread(c, targetChannelId, srcThread.name)
+      .then(async id => {
+        if (id !== undefined) {
+          if (side === 'discord') linkThreads(srcThread.id, id);
+          else linkThreads(id, srcThread.id);
+          await saveThreadPairs();
+        }
+        return id;
+      })
+      .finally(() => pendingThreads.delete(srcThread.id));
+    pendingThreads.set(srcThread.id, p);
+  }
+  return p;
+};
+
 const onDiscordMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<void> => {
-  const whInfo = whMapDiscord[m.channelId];
-  if (!whInfo || m.author.id === whInfo.whID) return;
+  const whInfo = linkFor(whMapDiscord, discord, m.channelId);
+  if (!whInfo || m.author.id === whInfo.whID || m.content === THREAD_NOTICE) return;
   log('sending a message to fluxer:', m.id);
   const targetInfo = whMapFluxer[whInfo.targetChannelID];
   if (!targetInfo) return;
   const repliedId = dToF.get(m.reference?.messageId ?? '');
+
+  // スレッド内のメッセージはペアのスレッドに流す。ペアが無ければ作る
+  const threadId = m.channel.isThread()
+    ? await pairedThread(fluxer, 'discord', m.channel, whInfo.targetChannelID)
+    : undefined;
 
   const formData = new FormData();
   formData.append('payload_json', JSON.stringify({
@@ -102,10 +171,19 @@ const onDiscordMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<
   (await Promise.all(m.attachments.map<Promise<[string, Blob]>>(async a => [a.name, await (await fetch(a.proxyURL)).blob()])))
     .forEach((f, i) => formData.append(`files[${i}]`, f[1], f[0]));
 
-  const res = await fetch(`${get(config, 'fluxer.apiBase', 'https://api.fluxer.app')}/webhooks/${targetInfo.whID}/${targetInfo.whToken}?wait=true`, {
+  const whUrl = `${get(config, 'fluxer.apiBase', 'https://api.fluxer.app')}/webhooks/${targetInfo.whID}/${targetInfo.whToken}?wait=true`;
+  let res = await fetch(threadId === undefined ? whUrl : `${whUrl}&thread_id=${threadId}`, {
     method: "POST",
     body: formData,
   });
+  if (!res.ok && threadId !== undefined) {
+    // ペア先のスレッドが消えていたら対応を外す。どちらにせよチャンネル直下に流し直す
+    if (res.status === 404) {
+      unlinkThread(m.channelId);
+      await saveThreadPairs();
+    }
+    res = await fetch(whUrl, { method: 'POST', body: formData });
+  }
   if (!res.ok) {
     // Error bodies are not always JSON, e.g. a proxy 502.
     error('fluxer webhook error:', res.status, await res.text());
@@ -115,8 +193,8 @@ const onDiscordMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<
 };
 
 const onFluxerMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<void> => {
-  const whInfo = whMapFluxer[m.channelId];
-  if (!whInfo || m.author.id === whInfo.whID) {
+  const whInfo = linkFor(whMapFluxer, fluxer, m.channelId);
+  if (!whInfo || m.author.id === whInfo.whID || m.content === THREAD_NOTICE) {
     if (m.author.id === get(config, 'fluxsync.setupAllowedUserId', '1493964990916384451') && (m.content === '=syncsetup' || m.content.startsWith('=syncsetup '))) {
       const distCh = m.content.split(' ')[1] ?? '';
       // webhookを作る前に同期先を確かめ、失敗時に片側だけwebhookが残らないようにする
@@ -139,11 +217,17 @@ const onFluxerMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<v
   if (!targetInfo) return;
   const targetGuild = guildOfChannel(discord, whInfo.targetChannelID);
   const repliedId = fToD.get(m.reference?.messageId ?? '');
+
+  // スレッド内のメッセージはペアのスレッドに流す。ペアが無ければ作る
+  const threadId = m.channel.isThread()
+    ? await pairedThread(discord, 'fluxer', m.channel, whInfo.targetChannelID)
+    : undefined;
+
   // Discord webhooks cannot reply.
   const replyLine = repliedId === undefined || targetGuild === undefined ? ''
-    : `-# ↩ https://discord.com/channels/${targetGuild.id}/${whInfo.targetChannelID}/${repliedId}\n`;
+    : `-# ↩ https://discord.com/channels/${targetGuild.id}/${threadId ?? whInfo.targetChannelID}/${repliedId}\n`;
   const avatarUrl = hiResAvatar(m.member?.avatarURL() ?? m.author.avatarURL());
-  const sent = await getDiscordWH(targetInfo).send({
+  const payload = {
     allowedMentions: {
       parse: [], // とりあえずメンション無し
     },
@@ -154,7 +238,18 @@ const onFluxerMessage = async (m: OmitPartialGroupDMChannel<Message>): Promise<v
     files: [...m.attachments.values()],
     tts: m.tts,
     withComponents: false,
-  });
+  };
+  let sent = threadId === undefined ? undefined
+    : await getDiscordWH(targetInfo).send({ ...payload, threadId }).catch(async (e: { status?: number, code?: number }) => {
+      // ペア先のスレッドが消えていたら対応を外す
+      if (e?.status === 404 || e?.code === 10003) {
+        unlinkThread(m.channelId);
+        await saveThreadPairs();
+      }
+      return undefined;
+    });
+  // スレッドへの投稿に失敗したらチャンネル直下に流し直す
+  sent ??= await getDiscordWH(targetInfo).send(payload);
   linkMessages(sent.id, m.id);
 };
 
@@ -163,9 +258,9 @@ const bridgeReactions = (from: Client, to: Client, idMap: Map<Snowflake, Snowfla
     // Our own mirrored reaction is in the count too.
     if (u.bot || (remove && (r.count ?? 0) - (r.me ? 1 : 0) > 0)) return;
     const targetId = idMap.get(r.message.id);
-    const wh = whMap[r.message.channelId];
+    const wh = linkFor(whMap, from, r.message.channelId);
     if (targetId === undefined || !wh) return;
-    const ch = await to.channels.fetch(wh.targetChannelID);
+    const ch = await to.channels.fetch(getPairedThread(r.message.channelId) ?? wh.targetChannelID);
     if (!ch?.isTextBased()) return;
     const msg = await ch.messages.fetch(targetId);
     const emoji = r.emoji.id === null ? r.emoji.name : msg.guild?.emojis.cache.find(e => e.name === r.emoji.name);
@@ -181,12 +276,13 @@ const onDiscordMessageUpdate = async (_oldMsg: any, newMsg: any): Promise<void> 
   const m = newMsg.partial ? await newMsg.fetch().catch(() => newMsg) : newMsg;
   const fluxerId = dToF.get(m.id);
   if (!fluxerId) return;
-  const whInfo = whMapDiscord[m.channelId];
+  const whInfo = linkFor(whMapDiscord, discord, m.channelId);
   if (!whInfo) return;
   const targetInfo = whMapFluxer[whInfo.targetChannelID];
   if (!targetInfo) return;
+  const threadQuery = getPairedThread(m.channelId);
   try {
-    const res = await fetch(`${get(config, 'fluxer.apiBase', 'https://api.fluxer.app')}/webhooks/${targetInfo.whID}/${targetInfo.whToken}/messages/${fluxerId}`, {
+    const res = await fetch(`${get(config, 'fluxer.apiBase', 'https://api.fluxer.app')}/webhooks/${targetInfo.whID}/${targetInfo.whToken}/messages/${fluxerId}${threadQuery === undefined ? '' : `?thread_id=${threadQuery}`}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -210,12 +306,13 @@ const onDiscordMessageUpdate = async (_oldMsg: any, newMsg: any): Promise<void> 
 const onDiscordMessageDelete = async (m: Message | { id: Snowflake, channelId: Snowflake }): Promise<void> => {
   const fluxerId = dToF.get(m.id);
   if (!fluxerId) return;
-  const whInfo = whMapDiscord[m.channelId];
+  const whInfo = linkFor(whMapDiscord, discord, m.channelId);
   if (!whInfo) return;
   const targetInfo = whMapFluxer[whInfo.targetChannelID];
   if (!targetInfo) return;
+  const threadQuery = getPairedThread(m.channelId);
   try {
-    const res = await fetch(`${get(config, 'fluxer.apiBase', 'https://api.fluxer.app')}/webhooks/${targetInfo.whID}/${targetInfo.whToken}/messages/${fluxerId}`, {
+    const res = await fetch(`${get(config, 'fluxer.apiBase', 'https://api.fluxer.app')}/webhooks/${targetInfo.whID}/${targetInfo.whToken}/messages/${fluxerId}${threadQuery === undefined ? '' : `?thread_id=${threadQuery}`}`, {
       method: 'DELETE',
     });
     if (!res.ok && res.status !== 204) {
@@ -233,15 +330,17 @@ const onFluxerMessageUpdate = async (_oldMsg: any, newMsg: any): Promise<void> =
   const m = newMsg.partial ? await newMsg.fetch().catch(() => newMsg) : newMsg;
   const discordId = fToD.get(m.id);
   if (!discordId) return;
-  const whInfo = whMapFluxer[m.channelId];
+  const whInfo = linkFor(whMapFluxer, fluxer, m.channelId);
   if (!whInfo) return;
   const targetInfo = whMapDiscord[whInfo.targetChannelID];
   if (!targetInfo) return;
+  const threadId = getPairedThread(m.channelId);
   try {
     await getDiscordWH(targetInfo).editMessage(discordId, {
       content: (convertEmojis(m.content ?? '', guildOfChannel(discord, whInfo.targetChannelID)) + stickerLinks(m.stickers)).slice(0, 2000),
       embeds: m.embeds,
       allowedMentions: { parse: [] },
+      ...(threadId === undefined ? {} : { threadId }),
     });
   } catch (e: any) {
     if (e?.code === 10008 || e?.status === 404) {
@@ -255,12 +354,12 @@ const onFluxerMessageUpdate = async (_oldMsg: any, newMsg: any): Promise<void> =
 const onFluxerMessageDelete = async (m: Message | { id: Snowflake, channelId: Snowflake }): Promise<void> => {
   const discordId = fToD.get(m.id);
   if (!discordId) return;
-  const whInfo = whMapFluxer[m.channelId];
+  const whInfo = linkFor(whMapFluxer, fluxer, m.channelId);
   if (!whInfo) return;
   const targetInfo = whMapDiscord[whInfo.targetChannelID];
   if (!targetInfo) return;
   try {
-    await getDiscordWH(targetInfo).deleteMessage(discordId);
+    await getDiscordWH(targetInfo).deleteMessage(discordId, getPairedThread(m.channelId));
   } catch (e) {
     error('failed to delete discord webhook message:', e);
   } finally {
@@ -282,6 +381,14 @@ export const setupFluxSync = (): void => {
   discord.on('messageDelete', m => void onDiscordMessageDelete(m));
   fluxer.on('messageUpdate', (o, n) => void onFluxerMessageUpdate(o, n));
   fluxer.on('messageDelete', m => void onFluxerMessageDelete(m));
+  // ペアのスレッドがどちらかで消えたら対応を外し、次のメッセージで作り直せるようにする
+  const dropThreadPair = (t: { id: Snowflake }) => {
+    if (getPairedThread(t.id) === undefined) return;
+    unlinkThread(t.id);
+    void saveThreadPairs();
+  };
+  discord.on('threadDelete', dropThreadPair);
+  fluxer.on('threadDelete', dropThreadPair);
   bridgeReactions(discord, fluxer, dToF, whMapDiscord);
   bridgeReactions(fluxer, discord, fToD, whMapFluxer);
 };
